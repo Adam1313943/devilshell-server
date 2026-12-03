@@ -62,6 +62,13 @@ iOS 和 Mac App 的通知會經過 App 開發者的轉送服務（`https://push.
 
 設定在 `~/.devilshell/.env`，常用項目看 [.env.example](.env.example)。改完要重新啟動，會關掉開著的終端機。
 
+## 需要幫忙
+
+- 信箱：support@momosoft.one
+- 支援網頁：https://www.momosoft.one/Support.html
+
+請不要寄出 token 或配對用的 QR code。
+
 ## 授權
 
 條款是 [PolyForm Shield License 1.0.0](LICENSE)，以英文原文為準。可以免費使用和修改，工作時也可以用；但不能拿來提供和 DevilShell 競爭的產品，不論收費或免費。原始碼公開，但這不是開源授權。

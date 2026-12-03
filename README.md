@@ -62,6 +62,13 @@ Set `DEVILSHELL_PUSH_RELAY=off` in `~/.devilshell/.env` to turn this off.
 
 Settings are in `~/.devilshell/.env`. See [.env.example](.env.example) for common ones. Restart to apply changes; this closes open terminals.
 
+## Support
+
+- Email: support@momosoft.one
+- Support page: https://www.momosoft.one/Support.html
+
+Please do not send your access token or pairing QR code.
+
 ## License
 
 [PolyForm Shield License 1.0.0](LICENSE). You can use and change it for free, including at work. You may not use it to provide a product that competes with DevilShell, whether paid or free. The source is available, but this is not an open source license. The license text is what applies.
