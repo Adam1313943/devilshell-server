@@ -1,0 +1,5 @@
+[
+  { "name": "官網", "path": "~/work/website" },
+  { "name": "API 服務", "path": "~/work/api-server" },
+  { "name": "實驗區", "path": "/tmp/lab" }
+]

@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content" />
+  <title>DevilShell</title>
+  <link rel="stylesheet" href="/vendor/xterm.css" />
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden;
+      background: #0b0e14; color: #cbd5e1;
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+    #app { display: flex; flex-direction: column; height: 100%; }
+
+    #bar {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 8px 12px; font-size: 13px;
+      background: #11151c; border-bottom: 1px solid #1f2937; flex: 0 0 auto;
+    }
+    #bar label { color: #94a3b8; }
+    #bar select { background: #0b0e14; color: #e2e8f0; border: 1px solid #334155;
+      border-radius: 6px; padding: 4px 8px; font: inherit; max-width: 42vw; }
+    #bar button { background: #2563eb; color: #fff; border: 0; border-radius: 6px;
+      padding: 5px 12px; cursor: pointer; font: inherit; }
+    #bar button:hover { background: #1d4ed8; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+    .ok { background: #22c55e; } .bad { background: #ef4444; } .wait { background: #eab308; }
+    #statusText { color: #94a3b8; }
+    #spacer { flex: 1; }
+    #selHint { color: #64748b; font-size: 12px; }
+
+    /* touch-action: none → 瀏覽器不自己處理手勢，捲動完全交給下面的 touch handler，
+       否則 Safari 的原生 pan 會跟我們的捲動疊加，變成兩倍速 */
+    #terminal { flex: 1 1 auto; min-height: 0; padding: 6px; box-sizing: border-box; touch-action: none; }
+
+    /* 輔助按鍵列：手機沒有的鍵都放這裡 */
+    #keys {
+      flex: 0 0 auto; display: flex; gap: 6px; overflow-x: auto;
+      padding: 7px 8px; background: #11151c; border-top: 1px solid #1f2937;
+      -webkit-overflow-scrolling: touch;
+    }
+    #keys button {
+      flex: 0 0 auto; min-width: 44px; height: 38px;
+      background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+      border-radius: 8px; font: inherit; font-size: 14px; cursor: pointer;
+      user-select: none; -webkit-user-select: none;
+    }
+    #keys button:active { background: #334155; }
+    #keys button.wide { min-width: 58px; }
+    #keys button.accent { background: #7c3aed; border-color: #7c3aed; }
+
+    /* 上傳/下載的通知框（不受終端機重繪影響，會停留且可點擊複製路徑） */
+    #toasts { position: fixed; right: 12px; bottom: 12px; z-index: 9999;
+      display: flex; flex-direction: column; gap: 8px; max-width: min(92vw, 460px); }
+    .toast { background: #0f172a; border: 1px solid #334155; border-left-width: 4px;
+      border-radius: 8px; padding: 8px 12px; font-size: 12px; color: #e2e8f0;
+      box-shadow: 0 6px 20px rgba(0,0,0,.45); cursor: pointer; word-break: break-all;
+      opacity: 0; transform: translateY(6px); transition: opacity .15s, transform .15s; }
+    .toast.show { opacity: 1; transform: none; }
+    .toast.ok { border-left-color: #22c55e; }
+    .toast.bad { border-left-color: #ef4444; }
+    .toast.wait { border-left-color: #eab308; }
+    .toast .t-title { font-weight: 600; margin-bottom: 2px; }
+    .toast .t-sub { color: #94a3b8; }
+
+    /* 下載檔案瀏覽視窗 */
+    #dlModal { position: fixed; inset: 0; z-index: 9000; display: none;
+      background: rgba(0,0,0,.55); align-items: center; justify-content: center; }
+    #dlModal.open { display: flex; }
+    #dlBox { width: min(640px, 94vw); max-height: 80vh; display: flex; flex-direction: column;
+      background: #0f172a; border: 1px solid #334155; border-radius: 10px;
+      box-shadow: 0 10px 40px rgba(0,0,0,.6); font-size: 13px; }
+    #dlHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+      border-bottom: 1px solid #1f2937; }
+    #dlPath { flex: 1; color: #94a3b8; word-break: break-all; }
+    #dlPath a { color: #93c5fd; cursor: pointer; text-decoration: none; }
+    #dlPath a:hover { text-decoration: underline; }
+    #dlClose { background: transparent; color: #94a3b8; border: 0; font-size: 18px;
+      cursor: pointer; padding: 0 4px; }
+    #dlFilter { margin: 8px 12px 0; padding: 6px 8px; background: #0b0e14; color: #e2e8f0;
+      border: 1px solid #334155; border-radius: 6px; font: inherit; }
+    #dlList { overflow-y: auto; padding: 6px 0 8px; -webkit-overflow-scrolling: touch; }
+    .dl-row { display: flex; align-items: center; gap: 10px; padding: 7px 14px; cursor: pointer; }
+    .dl-row:hover { background: #1e293b; }
+    .dl-row .ico { width: 18px; text-align: center; flex: 0 0 auto; }
+    .dl-row .nm { flex: 1; word-break: break-all; color: #e2e8f0; }
+    .dl-row.dir .nm { color: #93c5fd; }
+    .dl-row .meta { color: #64748b; font-size: 12px; white-space: nowrap; }
+    #dlEmpty { color: #64748b; padding: 14px; text-align: center; }
+    /* 上傳模式：檔案只是參考、不能點；底部有「上傳到這裡」 */
+    #dlModal.upload .dl-row.file { cursor: default; opacity: .55; }
+    #dlModal.upload .dl-row.file:hover { background: transparent; }
+    #dlModal.upload #dlFilter { display: none; }
+    #dlFoot { display: none; align-items: center; gap: 10px; padding: 10px 12px;
+      border-top: 1px solid #1f2937; }
+    #dlModal.upload #dlFoot { display: flex; }
+    #dlFootHint { flex: 1; color: #94a3b8; font-size: 12px; word-break: break-all; }
+    #dlUploadHere { background: #2563eb; color: #fff; border: 0; border-radius: 6px;
+      padding: 6px 14px; cursor: pointer; font: inherit; white-space: nowrap; }
+    #dlUploadHere:hover { background: #1d4ed8; }
+
+    /* Session 清單視窗（樣式沿用下載視窗） */
+    #ssModal { position: fixed; inset: 0; z-index: 9000; display: none;
+      background: rgba(0,0,0,.55); align-items: center; justify-content: center; }
+    #ssModal.open { display: flex; }
+    #ssBox { width: min(640px, 94vw); max-height: 80vh; display: flex; flex-direction: column;
+      background: #0f172a; border: 1px solid #334155; border-radius: 10px;
+      box-shadow: 0 10px 40px rgba(0,0,0,.6); font-size: 13px; }
+    #ssHead { display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+      border-bottom: 1px solid #1f2937; }
+    #ssTitle { flex: 1; color: #e2e8f0; }
+    #ssHead button { background: transparent; color: #94a3b8; border: 0; font-size: 18px;
+      cursor: pointer; padding: 0 4px; }
+    #ssList { overflow-y: auto; padding: 6px 0; -webkit-overflow-scrolling: touch; }
+    .ss-row { display: flex; align-items: center; gap: 10px; padding: 8px 14px; cursor: pointer; }
+    .ss-row:hover { background: #1e293b; }
+    .ss-row.current { background: #172554; cursor: default; }
+    .ss-row .info { flex: 1; min-width: 0; }
+    .ss-row .nm { color: #e2e8f0; word-break: break-all; }
+    .ss-row .meta { color: #64748b; font-size: 12px; margin-top: 2px; }
+    .ss-row .tag { font-size: 11px; padding: 1px 6px; border-radius: 9px; margin-left: 6px; white-space: nowrap; }
+    .tag.cur { background: #2563eb; color: #fff; }
+    .tag.att { background: #854d0e; color: #fde68a; }
+    .tag.det { background: #334155; color: #cbd5e1; }
+    .ss-row .kill { background: transparent; color: #f87171; border: 1px solid #7f1d1d;
+      border-radius: 6px; padding: 3px 8px; cursor: pointer; font: inherit; font-size: 12px; }
+    .ss-row .kill:hover { background: #7f1d1d; color: #fff; }
+    #ssEmpty { color: #64748b; padding: 14px; text-align: center; }
+    #ssFoot { display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+      border-top: 1px solid #1f2937; }
+    #ssHint { flex: 1; color: #64748b; font-size: 12px; }
+    #ssNew { background: #2563eb; color: #fff; border: 0; border-radius: 6px;
+      padding: 6px 14px; cursor: pointer; font: inherit; white-space: nowrap; }
+    #ssNew:hover { background: #1d4ed8; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="bar">
+      <label for="project">專案</label>
+      <select id="project"><option>載入中…</option></select>
+      <label for="tool">啟動</label>
+      <select id="tool" title="連線後自動啟動的工具；「只開 shell」＝停在 shell，自己啟動"><option value="shell">只開 shell</option></select>
+      <button id="apply">套用並連線</button>
+      <button id="upload" title="選擇專案底下的資料夾再上傳檔案（也可直接拖放到畫面＝上傳到專案根目錄）">⬆ 上傳</button>
+      <input type="file" id="fileInput" multiple hidden />
+      <button id="download" title="從目前選的專案資料夾下載檔案">⬇ 下載</button>
+      <button id="sessions" title="伺服器上的 session 清單：接回別的裝置/分頁開的 session、開新的或關閉">🗂 Session</button>
+      <button id="toggleKeys" title="顯示/隱藏輔助按鍵列">⌨</button>
+      <span id="selHint"></span>
+      <span id="spacer"></span>
+      <span class="dot wait" id="dot"></span>
+      <span id="statusText">尚未連線</span>
+    </div>
+
+    <div id="terminal"></div>
+
+    <div id="keys">
+      <button data-seq="\x1b" class="wide">Esc</button>
+      <button data-seq="\x09">Tab</button>
+      <button data-seq="\x1b[Z" class="wide accent">⇧Tab</button>
+      <button data-seq="\x1b[A">↑</button>
+      <button data-seq="\x1b[B">↓</button>
+      <button data-seq="\x1b[D">←</button>
+      <button data-seq="\x1b[C">→</button>
+      <button data-seq="\x03" class="wide">^C</button>
+      <button data-seq="\x04" class="wide">^D</button>
+      <button data-seq="\x12" class="wide">^R</button>
+      <button data-seq="\x15" class="wide">^U</button>
+      <button data-seq="\x1b[5~" class="wide">PgUp</button>
+      <button data-seq="\x1b[6~" class="wide">PgDn</button>
+      <button data-seq="\r" class="wide accent">↵ Enter</button>
+      <button data-newline="1" class="wide" title="在輸入框換行（不送出）；也可用 Shift+Enter／Alt+Enter">換行</button>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+
+  <div id="dlModal">
+    <div id="dlBox" role="dialog" aria-label="瀏覽檔案">
+      <div id="dlHead">
+        <span id="dlIcon">⬇</span>
+        <div id="dlPath"></div>
+        <button id="dlClose" title="關閉 (Esc)">✕</button>
+      </div>
+      <input id="dlFilter" type="search" placeholder="篩選這個資料夾的檔名…" />
+      <div id="dlList"></div>
+      <div id="dlFoot">
+        <span id="dlFootHint">點資料夾進入，再按「上傳到這裡」選檔案（也可把檔案拖進這個視窗）</span>
+        <button id="dlUploadHere">⬆ 上傳到這裡</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ssModal">
+    <div id="ssBox" role="dialog" aria-label="Session 清單">
+      <div id="ssHead">
+        <span>🗂</span>
+        <div id="ssTitle">Session</div>
+        <button id="ssRefresh" title="重新整理">⟳</button>
+        <button id="ssClose" title="關閉 (Esc)">✕</button>
+      </div>
+      <div id="ssList"></div>
+      <div id="ssFoot">
+        <span id="ssHint">點一列接回該 session（目前這個會保留在背景）</span>
+        <button id="ssNew" title="用上方選的專案開一個新 session，目前這個保留在背景">＋ 新 session</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+  <script src="/vendor/addon-web-links.js"></script>
+  <script>
+    (function () {
+      const dot = document.getElementById('dot');
+      const statusText = document.getElementById('statusText');
+      const projectSel = document.getElementById('project');
+      const toolSel = document.getElementById('tool');
+      // 目前 session 的工具「換行而不送出」要送的字元（伺服器告知；只開 shell 時用 claude 的「\ ＋ Return」）
+      const DEFAULT_NEWLINE = '\\\r';
+      let newlineSeq = DEFAULT_NEWLINE;
+      const TOOL_LABELS = { claude: 'Claude Code' };
+      const TOOL_INSTALL = {}; // 沒裝的工具 id → 安裝指令
+      let installTool = '';    // 下一次連線要安裝的工具（使用者確認過）
+      function saveToolChoice() { localStorage.setItem('devilshellTool', toolSel.value || 'shell'); }
+      const applyBtn = document.getElementById('apply');
+      const appEl = document.getElementById('app');
+      const keysEl = document.getElementById('keys');
+      const toggleKeysBtn = document.getElementById('toggleKeys');
+
+      function setStatus(cls, text) { dot.className = 'dot ' + cls; statusText.textContent = text; }
+
+      // 自動偵測：觸控裝置（手機 / iPad）才顯示輔助按鍵列；桌機隱藏。
+      // 使用者可用 ⌨ 按鈕手動覆蓋，選擇記在瀏覽器。
+      const isTouch = window.matchMedia('(pointer: coarse)').matches;
+      function keysShouldShow() {
+        const pref = localStorage.getItem('devilshellKeys'); // '1' / '0' / null(自動)
+        return pref === null ? isTouch : pref === '1';
+      }
+      function applyKeysVisibility() {
+        keysEl.style.display = keysShouldShow() ? 'flex' : 'none';
+        if (typeof fitLayout === 'function') fitLayout();
+      }
+      toggleKeysBtn.addEventListener('click', () => {
+        localStorage.setItem('devilshellKeys', keysShouldShow() ? '0' : '1');
+        applyKeysVisibility();
+        term.focus();
+      });
+
+      // token
+      const params = new URLSearchParams(location.search);
+      let token = params.get('token') || localStorage.getItem('devilshellToken');
+      if (!token) token = prompt('請輸入存取權杖 (token)：') || '';
+      if (token) localStorage.setItem('devilshellToken', token);
+
+      const term = new Terminal({
+        cursorBlink: true, fontSize: 14,
+        fontFamily: 'ui-monospace, Menlo, Consolas, monospace',
+        theme: { background: '#0b0e14', foreground: '#cbd5e1' },
+        scrollback: 10000,
+        // claude 會開啟滑鼠追蹤，拖曳會被轉給 claude 而選不到字。
+        // Windows/Linux 按住 Shift 拖曳可強制選取；Mac 需開這個選項才能用 Option 拖曳。
+        macOptionClickForcesSelection: true,
+      });
+      const fit = new FitAddon.FitAddon();
+      term.loadAddon(fit);
+      term.loadAddon(new WebLinksAddon.WebLinksAddon());
+      term.open(document.getElementById('terminal'));
+      fit.fit();
+
+      // claude 收到滑鼠事件後會反覆重送「開啟滑鼠追蹤」(CSI ?1000h/?1002h/?1003h)。
+      // xterm.js 每收到一次（即使模式沒變）就會重設滑鼠處理並清掉選取，
+      // 導致 Shift+拖曳選字到一半被中斷。已經是同等或更高的追蹤模式時就略過這些重複指令。
+      const MOUSE_RANK = { none: 0, x10: 0, vt200: 1, drag: 2, any: 3 };
+      const MOUSE_PARAM_RANK = { 1000: 1, 1002: 2, 1003: 3 };
+      term.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
+        const cur = MOUSE_RANK[term.modes.mouseTrackingMode] || 0;
+        if (!cur || !params.length) return false;
+        const redundant = params.every(
+          (p) => typeof p === 'number' && MOUSE_PARAM_RANK[p] && MOUSE_PARAM_RANK[p] <= cur
+        );
+        return redundant; // true = 吞掉這個重複指令；false = 交給 xterm 正常處理
+      });
+
+      // ---- 選取即複製 ----
+      // http + 非 localhost（例如 Tailscale IP）是「非安全情境」，navigator.clipboard
+      // 會被停用，所以用隱藏 textarea + execCommand('copy') 當後備方案。
+      function fallbackCopy(text) {
+        const prevFocus = document.activeElement; // 複製後要還原焦點，否則終端機收不到鍵盤輸入
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta);
+        if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+        return ok;
+      }
+      // 複製結果通知：短暫顯示，連續複製時只保留最新一則
+      let copyToast = null;
+      function notifyCopy(ok, text) {
+        if (copyToast) copyToast.remove();
+        if (ok) {
+          const preview = text.replace(/\s+/g, ' ').trim();
+          copyToast = showToast(
+            `✓ 已複製 ${text.length} 個字元`,
+            preview.length > 60 ? preview.slice(0, 60) + '…' : preview,
+            'ok', { ttl: 2000, clickToCopy: false }
+          );
+        } else {
+          copyToast = showToast('複製失敗', '請改用 Ctrl+C（Mac：Cmd+C）', 'bad', { ttl: 4000, clickToCopy: false });
+        }
+      }
+      function copyText(text) {
+        if (!text) return;
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(text).then(
+            () => notifyCopy(true, text),
+            () => notifyCopy(fallbackCopy(text), text)
+          );
+        } else {
+          notifyCopy(fallbackCopy(text), text);
+        }
+      }
+      // 通知框：停留在右下角、可點擊複製，不受終端機重繪影響（避免被 claude 洗掉）
+      function showToast(title, sub, kind, opts) {
+        opts = opts || {};
+        const box = document.getElementById('toasts');
+        const el = document.createElement('div');
+        el.className = 'toast ' + (kind || '');
+        const t = document.createElement('div');
+        t.className = 't-title';
+        t.textContent = title;
+        el.appendChild(t);
+        if (sub) {
+          const s = document.createElement('div');
+          s.className = 't-sub';
+          s.textContent = sub;
+          el.appendChild(s);
+        }
+        if (opts.clickToCopy !== false) {
+          el.title = '點一下複製路徑';
+          el.addEventListener('click', () => copyText(sub || title));
+        } else {
+          el.style.cursor = 'default';
+        }
+        box.appendChild(el);
+        requestAnimationFrame(() => el.classList.add('show'));
+        const ttl = opts.ttl || (kind === 'bad' ? 15000 : 9000);
+        setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 220); }, ttl);
+        return el;
+      }
+
+      // 工具列提示：在 claude 裡要按住修飾鍵拖曳才能選字（觸控裝置不顯示）
+      const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+      if (!isTouch) {
+        document.getElementById('selHint').textContent =
+          `選字：按住 ${isMac ? 'Option' : 'Shift'} 拖曳，放開即複製`;
+      }
+
+      // Ctrl+C / Ctrl+Shift+C（Mac 為 Cmd+C）：有選取文字就複製，沒選取才照常送出中斷 (^C)
+      term.attachCustomKeyEventHandler((e) => {
+        // Shift+Enter／Alt+Enter：在工具的輸入框換行（不送出）。xterm.js 預設會送成一般 Enter
+        if (e.key === 'Enter' && (e.shiftKey || e.altKey) && !e.ctrlKey && !e.metaKey && !e.isComposing) {
+          if (e.type === 'keydown') {
+            sendInput(newlineSeq);
+            e.preventDefault();
+          }
+          return false;
+        }
+        const isCopyKey = (e.ctrlKey || e.metaKey) && !e.altKey && e.code === 'KeyC';
+        if (!isCopyKey || !term.hasSelection()) return true;
+        if (e.type === 'keydown') {
+          copyText(term.getSelection());
+          e.preventDefault();
+        }
+        return false; // 不把這個按鍵送進終端機
+      });
+
+      // 滑鼠放開時若有選取，就複製（用 mouseup 確保在使用者手勢內，execCommand 才有效）。
+      const termEl = document.getElementById('terminal');
+      termEl.addEventListener('mouseup', () => {
+        const sel = term.getSelection();
+        if (sel && sel.length) {
+          copyText(sel);
+          term.focus(); // 複製後把焦點還給終端機
+        }
+      });
+
+      // ---- 觸控捲動（手機 / 平板）----
+      // claude 開著滑鼠追蹤時，xterm.js 會把單指拖曳當成滑鼠拖曳轉給 claude，
+      // 所以手機上畫面完全捲不動。這裡在 capture 階段先攔下垂直拖曳，改成合成 wheel 事件
+      // 餵給 xterm —— 走的是跟桌機滾輪完全相同的路徑，行為自然一致：
+      //   滑鼠追蹤開著 → xterm 把滾輪轉給 claude（claude 自己捲）
+      //   沒開         → xterm 捲自己的 scrollback
+      // 若第一下 wheel 沒被 xterm 吃掉（沒有 preventDefault），就改成直接捲 .xterm-viewport。
+      const TOUCH_SLOP = 8;        // px：超過才算捲動，以下仍當作輕點（維持原本的聚焦 / 傳給 claude）
+      const INERTIA_DECAY = 0.92;  // 放手後每幀的速度衰減
+      let tLastY = 0, tStartY = 0, tLastT = 0, tAccum = 0;
+      let tScrolling = false, tVelocity = 0, tInertiaId = 0, tMode = null; // tMode: 'app' | 'viewport'
+
+      function rowHeight() {
+        const row = termEl.querySelector('.xterm-rows')?.firstElementChild;
+        const h = row ? row.getBoundingClientRect().height : 0;
+        return h > 1 ? h : 17; // 還沒 render 完時給個合理預設
+      }
+
+      // dy > 0 = 手指往下拖（看更早的輸出）
+      function touchScrollBy(dy) {
+        const viewport = termEl.querySelector('.xterm-viewport');
+
+        if (tMode === 'viewport') {           // 這次手勢已確定 xterm 不處理 → 自己捲，像素級順滑
+          if (viewport) viewport.scrollTop -= dy;
+          return;
+        }
+
+        // 累積到一整行才送一次 wheel：xterm 以行為單位換算，一次一行才是手指 1:1 的手感
+        tAccum += dy;
+        const rowH = rowHeight();
+        const screen = termEl.querySelector('.xterm-screen') || termEl;
+        while (Math.abs(tAccum) >= rowH) {
+          const step = tAccum > 0 ? rowH : -rowH;
+          const consumed = !screen.dispatchEvent(new WheelEvent('wheel', {
+            deltaY: -step, deltaMode: 0, bubbles: true, cancelable: true,
+          }));
+          if (tMode === null) tMode = consumed ? 'app' : 'viewport';
+          if (tMode === 'viewport') {         // 沒人處理 → 這次手勢剩下的都自己捲
+            if (viewport) viewport.scrollTop -= tAccum;
+            tAccum = 0;
+            return;
+          }
+          tAccum -= step;
+        }
+      }
+
+      function stopInertia() {
+        if (tInertiaId) { cancelAnimationFrame(tInertiaId); tInertiaId = 0; }
+      }
+
+      termEl.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        stopInertia();
+        tStartY = tLastY = e.touches[0].clientY;
+        tLastT = e.timeStamp;
+        tScrolling = false; tVelocity = 0; tAccum = 0; tMode = null;
+      }, { capture: true, passive: false });
+
+      termEl.addEventListener('touchmove', (e) => {
+        if (e.touches.length !== 1) return;
+        const y = e.touches[0].clientY;
+        if (!tScrolling && Math.abs(y - tStartY) < TOUCH_SLOP) return; // 還在門檻內 → 當輕點
+        tScrolling = true;
+        const dy = y - tLastY;
+        tVelocity = dy / Math.max(1, e.timeStamp - tLastT); // px/ms，給慣性用
+        tLastY = y; tLastT = e.timeStamp;
+        touchScrollBy(dy);
+        e.preventDefault();   // 不讓 xterm 把這一拖當成滑鼠拖曳
+        e.stopPropagation();
+      }, { capture: true, passive: false });
+
+      function endTouchScroll(e) {
+        if (!tScrolling) return;  // 只是輕點 → 照原本流程（聚焦、傳給 claude）
+        e.preventDefault();
+        e.stopPropagation();
+        tScrolling = false;
+        // 慣性：放手後用剩餘速度繼續捲一小段，每幀衰減
+        let v = tVelocity * 16;   // px/ms → 每幀（約 16ms）位移
+        if (Math.abs(v) < 1) return;
+        const step = () => {
+          v *= INERTIA_DECAY;
+          if (Math.abs(v) < 0.5) { tInertiaId = 0; return; }
+          touchScrollBy(v);
+          tInertiaId = requestAnimationFrame(step);
+        };
+        tInertiaId = requestAnimationFrame(step);
+      }
+      termEl.addEventListener('touchend', endTouchScroll, { capture: true, passive: false });
+      termEl.addEventListener('touchcancel', endTouchScroll, { capture: true, passive: false });
+
+      let ws = null, reconnectTimer = null, manualClose = false;
+
+      function sendInput(data) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'input', data }));
+        }
+      }
+
+      // 把 data-seq 裡的 \xNN \r \t \e 轉成真正的控制字元
+      function decodeSeq(s) {
+        return s
+          .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+          .replace(/\\e/g, '\x1b')
+          .replace(/\\r/g, '\r')
+          .replace(/\\n/g, '\n')
+          .replace(/\\t/g, '\t');
+      }
+
+      // 輔助按鍵：用 pointerdown + preventDefault，避免手機鍵盤被收起、終端失焦
+      keysEl.querySelectorAll('button').forEach((btn) => {
+        const isNewline = !!btn.dataset.newline;
+        const seq = isNewline ? '' : decodeSeq(btn.dataset.seq);
+        btn.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          sendInput(isNewline ? newlineSeq : seq);
+          term.focus();
+        });
+      });
+
+      async function loadProjects() {
+        try {
+          const r = await fetch(`/api/projects?token=${encodeURIComponent(token)}`);
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          const data = await r.json();
+          projectSel.innerHTML = '';
+          for (const p of data.projects) {
+            const opt = document.createElement('option');
+            opt.value = p.path;
+            opt.textContent = p.name + '  (' + p.path + ')';
+            projectSel.appendChild(opt);
+          }
+          const lastPath = localStorage.getItem('devilshellProject');
+          if (lastPath && [...projectSel.options].some((o) => o.value === lastPath)) {
+            projectSel.value = lastPath;
+          }
+          const lastAuto = localStorage.getItem('devilshellAutostart');
+          // 工具選單：列出伺服器上裝了的（偵測不到狀態時也列出）
+          for (const k of Object.keys(TOOL_INSTALL)) delete TOOL_INSTALL[k];
+          toolSel.innerHTML = '<option value="shell">只開 shell</option>';
+          const tools = Array.isArray(data.tools) ? data.tools : [{ id: 'claude', label: 'Claude Code', available: true }];
+          for (const t of tools) {
+            if (t.available === false && !t.install) continue;
+            const opt = document.createElement('option');
+            opt.value = t.id;
+            const missing = t.available === false;
+            opt.textContent = missing ? `${t.label}（未安裝）` : t.label;
+            if (missing) TOOL_INSTALL[t.id] = t.install;
+            toolSel.appendChild(opt);
+            TOOL_LABELS[t.id] = t.label;
+          }
+          // 上次的選擇；舊版只記「自動啟動 claude」
+          let lastTool = localStorage.getItem('devilshellTool');
+          if (lastTool === null && lastAuto !== null) lastTool = lastAuto === '1' ? 'claude' : 'shell';
+          if (lastTool === null) lastTool = data.autostartDefault ? 'claude' : 'shell';
+          // 沒裝的不自動選（連線時不會默默安裝）
+          toolSel.value = !TOOL_INSTALL[lastTool] && [...toolSel.options].some((o) => o.value === lastTool) ? lastTool : 'shell';
+        } catch (e) {
+          projectSel.innerHTML = '<option value="">（無法載入專案，請確認 token）</option>';
+          setStatus('bad', '專案清單載入失敗：' + e.message);
+        }
+      }
+
+      // ---- session 保留：斷線後伺服器端的 shell / claude 繼續跑，重連時接回 ----
+      // 這個分頁的 session id 存 sessionStorage（重新整理還在、各分頁各自獨立）；
+      // 另存一份到 localStorage 當「上次的 session」，關掉分頁再開時，若那個 session 沒人連著就接回。
+      // received＝這一頁已收到的輸出字元數，同一頁重連時只補送斷線期間的輸出。
+      const SID_TAB = 'devilshellSid', SID_LAST = 'devilshellLastSid';
+      let received = 0, requestedSid = '', endSid = '', forceNew = false;
+      function saveSid(id) {
+        sessionStorage.setItem(SID_TAB, id);
+        localStorage.setItem(SID_LAST, id);
+      }
+      function forgetSid() {
+        const id = sessionStorage.getItem(SID_TAB);
+        sessionStorage.removeItem(SID_TAB);
+        if (id && localStorage.getItem(SID_LAST) === id) localStorage.removeItem(SID_LAST);
+        received = 0;
+      }
+
+      function buildWsUrl() {
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        const project = encodeURIComponent(projectSel.value || '');
+        const tool = toolSel.value || 'shell';
+        const autostart = tool === 'shell' ? '0' : '1';
+        let url = `${proto}://${location.host}/pty?token=${encodeURIComponent(token)}&project=${project}&autostart=${autostart}&tool=${encodeURIComponent(tool)}`;
+        const tabSid = sessionStorage.getItem(SID_TAB);
+        const lastSid = localStorage.getItem(SID_LAST);
+        if (tabSid) {
+          // 自己這個分頁的 session：可以搶回來（例如舊連線還沒被伺服器發現已斷）
+          requestedSid = tabSid;
+          url += `&sid=${encodeURIComponent(tabSid)}&takeover=1`;
+          if (received > 0) url += `&since=${received}`;
+        } else if (lastSid && !forceNew) {
+          // 新分頁：只接回目前沒人連著的上一個 session，不搶別的分頁正在用的
+          requestedSid = lastSid;
+          url += `&sid=${encodeURIComponent(lastSid)}&takeover=0`;
+        } else {
+          requestedSid = '';
+        }
+        if (installTool && installTool === tool) url += '&install=1';
+        installTool = '';
+        if (endSid) { url += `&end=${encodeURIComponent(endSid)}`; endSid = ''; }
+        forceNew = false;
+        return url;
+      }
+
+      function handleServerMessage(raw) {
+        let msg;
+        try { msg = JSON.parse(raw); } catch { term.write(raw); return; }
+        if (msg.t === 'o') {
+          term.write(msg.d);
+          received += msg.d.length;
+        } else if (msg.t === 'session') {
+          // 接著送來的輸出從 pos 開始；跟這一頁已有的內容接不上就清畫面重播
+          if (msg.pos !== received) term.reset();
+          received = msg.pos;
+          if (requestedSid && !msg.resumed && requestedSid === sessionStorage.getItem(SID_TAB)) {
+            showToast('原本的 session 已結束或逾時', '已開啟新的 session', 'wait', { ttl: 5000, clickToCopy: false });
+          }
+          saveSid(msg.id);
+          newlineSeq = typeof msg.newline === 'string' && msg.newline ? msg.newline : DEFAULT_NEWLINE;
+          if (msg.resumed && msg.project && [...projectSel.options].some((o) => o.value === msg.project)) {
+            projectSel.value = msg.project;
+          }
+          sendView();
+          setStatus('ok', msg.resumed ? '已接回 session' : '已連線');
+        } else if (msg.t === 'exit') {
+          forgetSid();
+        }
+      }
+
+      // ---- 回報「正在看」：伺服器據此決定要不要通知手機 ----
+      // 電腦可能開著畫面人卻走了，所以 3 分鐘沒操作就不算（idleSec）
+      let lastViewSent = 0;
+      function sendView() {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        lastViewSent = Date.now();
+        const visible = document.visibilityState === 'visible' && document.hasFocus();
+        ws.send(JSON.stringify({ type: 'view', visible, idleSec: 180 }));
+      }
+      for (const e of ['focus', 'blur']) window.addEventListener(e, () => setTimeout(sendView, 0));
+      document.addEventListener('visibilitychange', sendView);
+      for (const e of ['mousemove', 'keydown', 'wheel', 'touchstart']) {
+        window.addEventListener(e, () => { if (Date.now() - lastViewSent > 20000) sendView(); }, { passive: true, capture: true });
+      }
+
+      function scheduleReconnect(ms) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connect, ms);
+      }
+
+      function connect() {
+        manualClose = false;
+        clearTimeout(reconnectTimer);
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+        ws = new WebSocket(buildWsUrl());
+        const thisWs = ws;
+        ws.onopen = () => { fit.fit(); sendResize(); term.focus(); };
+        ws.onmessage = (ev) => {
+          if (typeof ev.data === 'string') handleServerMessage(ev.data);
+          else term.write(new Uint8Array(ev.data));
+        };
+        ws.onclose = (ev) => {
+          if (ws !== thisWs || manualClose) return;
+          if (ev.code === 4001) {
+            // 同一個 session 在別的視窗被接手了：不要自動重連搶回來，避免兩邊互搶
+            setStatus('bad', '此 session 已在其他視窗開啟（重新整理可接回）');
+            return;
+          }
+          setStatus('bad', '連線中斷，2 秒後重連…（伺服器端 session 仍保留）');
+          scheduleReconnect(2000);
+        };
+        ws.onerror = () => setStatus('bad', '連線錯誤');
+      }
+
+      // 手機從背景切回來時立刻重連，不用等計時器
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || manualClose) return;
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          if (!statusText.textContent.startsWith('此 session 已在其他視窗')) connect();
+        }
+      });
+
+      // 「套用並連線」：結束目前的 session（不保留），用選的專案開新的
+      function reconnectWithSelection() {
+        const cmd = TOOL_INSTALL[toolSel.value];
+        if (cmd) {
+          const label = TOOL_LABELS[toolSel.value] || toolSel.value;
+          if (!confirm(`這台主機還沒有安裝 ${label}。\n要在主機上執行以下指令安裝嗎？\n\n${cmd}`)) return;
+          installTool = toolSel.value;
+          // 裝好後重新載入清單，去掉「未安裝」
+          delete TOOL_INSTALL[toolSel.value];
+        }
+        localStorage.setItem('devilshellProject', projectSel.value || '');
+        saveToolChoice();
+        manualClose = true;
+        clearTimeout(reconnectTimer);
+        // 舊 session 的 id 帶在新連線上請伺服器關掉（舊連線可能已經斷了，送不出 end）
+        endSid = sessionStorage.getItem(SID_TAB) || '';
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'end' })); } catch {}
+        }
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+          try { ws.close(); } catch {}
+        }
+        forgetSid();
+        ws = null;
+        setStatus('wait', '連線中…');
+        term.reset();
+        setTimeout(connect, 150);
+      }
+
+      // 切到指定 session（id），或 id 為空＝開新 session。目前的 session 不關，留在伺服器背景（斷線保留）
+      function switchSession(id) {
+        manualClose = true;
+        clearTimeout(reconnectTimer);
+        if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+          try { ws.close(); } catch {}
+        }
+        ws = null;
+        sessionStorage.removeItem(SID_TAB);
+        received = 0;
+        if (id) sessionStorage.setItem(SID_TAB, id);
+        else forceNew = true;
+        setStatus('wait', '連線中…');
+        term.reset();
+        setTimeout(connect, 150);
+      }
+
+      // ---- Session 清單視窗 ----
+      const ssModal = document.getElementById('ssModal');
+      const ssList = document.getElementById('ssList');
+      const ssTitle = document.getElementById('ssTitle');
+      function fmtAgo(ms) {
+        const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+        if (s < 60) return `${s} 秒前`;
+        if (s < 3600) return `${Math.floor(s / 60)} 分鐘前`;
+        return `${Math.floor(s / 3600)} 小時 ${Math.floor((s % 3600) / 60)} 分前`;
+      }
+      function fmtLeft(ms) {
+        const m = Math.max(0, Math.round((ms - Date.now()) / 60000));
+        return m >= 60 ? `${Math.floor(m / 60)} 小時 ${m % 60} 分` : `${m} 分`;
+      }
+      async function loadSessions() {
+        try {
+          const r = await fetch(`/api/sessions?token=${encodeURIComponent(token)}`);
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+          renderSessions(data.sessions || [], data.ttlMin);
+        } catch (e) {
+          ssList.innerHTML = '';
+          showToast('無法讀取 session 清單', String(e && e.message || e), 'bad', { ttl: 5000, clickToCopy: false });
+        }
+      }
+      function renderSessions(list, ttlMin) {
+        const cur = sessionStorage.getItem(SID_TAB);
+        ssTitle.textContent = `Session（${list.length} 個，斷線保留 ${ttlMin} 分鐘）`;
+        ssList.textContent = '';
+        if (!list.length) {
+          const e = document.createElement('div');
+          e.id = 'ssEmpty';
+          e.textContent = '伺服器上沒有 session';
+          ssList.appendChild(e);
+          return;
+        }
+        for (const s of list) {
+          const isCur = s.id === cur;
+          const row = document.createElement('div');
+          row.className = 'ss-row' + (isCur ? ' current' : '');
+          const info = document.createElement('div');
+          info.className = 'info';
+          const nm = document.createElement('div');
+          nm.className = 'nm';
+          const where = s.cwd || s.project || '(預設目錄)';
+          nm.textContent = s.title ? `${s.title}（${where}）` : where;
+          const tag = document.createElement('span');
+          if (isCur) { tag.className = 'tag cur'; tag.textContent = '目前這個'; }
+          else if (s.attached) { tag.className = 'tag att'; tag.textContent = `連線中 ${s.peer || ''}`; }
+          else { tag.className = 'tag det'; tag.textContent = '未連線'; }
+          nm.appendChild(tag);
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          let m = `${s.id.slice(0, 8)} · 建立 ${fmtTime(s.created)} · 最後輸出 ${fmtAgo(s.lastActive)}`;
+          if (s.autostart) m += ` · 自動啟動 ${TOOL_LABELS[s.tool] || s.tool || 'claude'}`;
+          if (!s.attached && s.expiresAt) m += ` · ${fmtLeft(s.expiresAt)}後關閉`;
+          meta.textContent = m;
+          info.append(nm, meta);
+          const kill = document.createElement('button');
+          kill.className = 'kill';
+          kill.textContent = '關閉';
+          kill.title = '結束這個 session（裡面的 shell / claude 會被關掉）';
+          kill.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            if (!confirm(`確定要關閉這個 session？\n${nm.firstChild.textContent}\n裡面正在跑的程式會被結束。`)) return;
+            try {
+              const r = await fetch(`/api/sessions/kill?token=${encodeURIComponent(token)}&id=${encodeURIComponent(s.id)}`, { method: 'POST' });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            } catch (e) {
+              showToast('關閉失敗', String(e && e.message || e), 'bad', { ttl: 5000, clickToCopy: false });
+            }
+            loadSessions();
+          });
+          row.append(info, kill);
+          if (!isCur) {
+            row.addEventListener('click', () => {
+              if (s.attached && !confirm('這個 session 正在別的視窗/裝置使用中，要接過來嗎？\n（那邊會被斷開）')) return;
+              closeSessionModal();
+              switchSession(s.id);
+            });
+          }
+          ssList.appendChild(row);
+        }
+      }
+      function closeSessionModal() {
+        ssModal.classList.remove('open');
+        term.focus();
+      }
+      document.getElementById('sessions').addEventListener('click', () => {
+        ssList.textContent = '';
+        ssTitle.textContent = 'Session（讀取中…）';
+        ssModal.classList.add('open');
+        loadSessions();
+      });
+      document.getElementById('ssRefresh').addEventListener('click', loadSessions);
+      document.getElementById('ssClose').addEventListener('click', closeSessionModal);
+      document.getElementById('ssNew').addEventListener('click', () => {
+        localStorage.setItem('devilshellProject', projectSel.value || '');
+        saveToolChoice();
+        closeSessionModal();
+        switchSession('');
+      });
+      ssModal.addEventListener('click', (e) => { if (e.target === ssModal) closeSessionModal(); });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && ssModal.classList.contains('open')) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeSessionModal();
+        }
+      }, true);
+
+      function sendResize() {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      }
+
+      term.onData((data) => sendInput(data));
+      applyBtn.addEventListener('click', reconnectWithSelection);
+
+      // ---- 上傳檔案到專案資料夾（或其子資料夾 dir，相對路徑、/ 分隔） ----
+      const uploadBtn = document.getElementById('upload');
+      const fileInput = document.getElementById('fileInput');
+      async function uploadFiles(files, project, dir) {
+        const uploaded = [];
+        project = project || projectSel.value || '';
+        if (!project) { setStatus('bad', '請先選一個專案資料夾再上傳'); return uploaded; }
+        for (const f of files) {
+          try {
+            setStatus('wait', `上傳中… ${f.name}`);
+            const url = `/api/upload?token=${encodeURIComponent(token)}`
+              + `&project=${encodeURIComponent(project)}&dir=${encodeURIComponent(dir || '')}`
+              + `&name=${encodeURIComponent(f.name)}`;
+            const r = await fetch(url, { method: 'POST', body: f });
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && data.ok) {
+              uploaded.push(data.path);
+              showToast(`已上傳：${data.name}`, data.path, 'ok');
+              setStatus('ok', `已上傳：${data.name}`);
+            } else {
+              showToast(`上傳失敗：${f.name}`, (data && data.error) || `HTTP ${r.status}`, 'bad');
+              setStatus('bad', `上傳失敗：${f.name}`);
+            }
+          } catch (e) {
+            showToast(`上傳錯誤：${f.name}`, String(e && e.message || e), 'bad');
+            setStatus('bad', `上傳錯誤：${f.name}`);
+          }
+        }
+        // 從資料夾瀏覽視窗上傳：重新整理清單，讓剛上傳的檔案出現；否則把焦點還給終端機
+        if (isUploadPickerOpen()) await loadDownloadDir(dlData ? dlData.dir : '');
+        else term.focus();
+        return uploaded;
+      }
+
+      // 把伺服器上的檔案路徑「貼」進 claude（term.paste 會依模式包 bracketed paste，
+      // claude 看到圖片路徑會讀取那張圖）。有空白的路徑加引號。
+      function pastePathsToTerminal(paths) {
+        if (!paths || !paths.length) return;
+        const text = paths.map((p) => (/\s/.test(p) ? `"${p}"` : p)).join(' ') + ' ';
+        term.paste(text);
+        term.focus();
+      }
+
+      // ---- 貼上圖片 ----
+      // claude 的 Ctrl+V 貼圖讀的是伺服器那台的剪貼簿，這裡的圖片過不去。
+      // 所以在終端機上貼上圖片時：先上傳到伺服器暫存資料夾（/api/paste-image），再把路徑貼進 claude。
+      async function uploadPastedImage(blob) {
+        const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp' }[blob.type];
+        if (!ext) { showToast('不支援的圖片格式', blob.type || '未知', 'bad'); return null; }
+        try {
+          setStatus('wait', '上傳貼上的圖片…');
+          const url = `/api/paste-image?token=${encodeURIComponent(token)}&name=${encodeURIComponent('paste' + ext)}`;
+          const r = await fetch(url, { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } });
+          const data = await r.json().catch(() => ({}));
+          if (r.ok && data.ok) {
+            setStatus('ok', '已貼上圖片');
+            return data.path;
+          }
+          showToast('貼上圖片失敗', (data && data.error) || `HTTP ${r.status}`, 'bad');
+        } catch (e) {
+          showToast('貼上圖片失敗', String(e && e.message || e), 'bad');
+        }
+        setStatus('bad', '貼上圖片失敗');
+        return null;
+      }
+      // capture 階段：在 xterm 處理貼上之前先看有沒有圖片；只有文字就照原本流程
+      termEl.addEventListener('paste', async (e) => {
+        const items = [...((e.clipboardData && e.clipboardData.items) || [])]
+          .filter((i) => i.kind === 'file' && i.type.startsWith('image/'));
+        if (!items.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const paths = [];
+        for (const it of items) {
+          const blob = it.getAsFile();
+          if (!blob) continue;
+          const p = await uploadPastedImage(blob);
+          if (p) paths.push(p);
+        }
+        pastePathsToTerminal(paths);
+      }, { capture: true });
+      // ⬆ 上傳：先開資料夾瀏覽視窗選目的地（見下方 openPicker）
+      uploadBtn.addEventListener('click', () => openPicker('upload'));
+      fileInput.addEventListener('change', () => {
+        const files = [...fileInput.files];
+        fileInput.value = '';
+        if (!files.length) return;
+        if (isUploadPickerOpen()) uploadFiles(files, dlProject, dlData ? dlData.dir : '');
+        else uploadFiles(files);
+      });
+      // 直接把檔案拖放到畫面：上傳視窗開著就放到視窗目前的資料夾，否則放到專案根目錄
+      ['dragover', 'drop'].forEach((t) =>
+        window.addEventListener(t, (e) => { e.preventDefault(); e.stopPropagation(); })
+      );
+      window.addEventListener('drop', (e) => {
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          const files = [...e.dataTransfer.files];
+          if (isUploadPickerOpen()) uploadFiles(files, dlProject, dlData ? dlData.dir : '');
+          // 拖到終端機上：上傳到專案根目錄，並把路徑貼進 claude（例如拖一張截圖進來直接給 claude 看）
+          else uploadFiles(files).then(pastePathsToTerminal);
+        }
+      });
+
+      // ---- 從目前選的專案資料夾下載檔案 ----
+      const downloadBtn = document.getElementById('download');
+      function triggerDownload(project, name) {
+        const url = `/api/download?token=${encodeURIComponent(token)}`
+          + `&project=${encodeURIComponent(project)}&name=${encodeURIComponent(name)}`;
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name.split(/[\\/]/).pop();
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      function fmtSize(n) {
+        if (n < 1024) return n + ' B';
+        if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+        return (n / 1048576).toFixed(1) + ' MB';
+      }
+      // 檔案瀏覽視窗（下載與上傳共用）：可瀏覽子資料夾，點資料夾進入。
+      //   下載模式：點檔案下載
+      //   上傳模式：檔案只顯示不能點，按「上傳到這裡」或拖放檔案 → 上傳到目前資料夾
+      const dlModal = document.getElementById('dlModal');
+      const dlIcon = document.getElementById('dlIcon');
+      const dlPath = document.getElementById('dlPath');
+      const dlList = document.getElementById('dlList');
+      const dlFilter = document.getElementById('dlFilter');
+      let dlProject = '', dlData = null, dlMode = 'download';
+      function isUploadPickerOpen() {
+        return dlMode === 'upload' && dlModal.classList.contains('open');
+      }
+
+      function fmtTime(ms) {
+        const d = new Date(ms);
+        const p = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      }
+      function joinRel(a, b) { return a ? `${a}/${b}` : b; }
+
+      function closeDownloadModal() {
+        dlModal.classList.remove('open');
+        term.focus();
+      }
+      function renderDownloadList() {
+        const rel = dlData.dir || '';
+        // 麵包屑：專案根目錄 / 子資料夾 / …，每段都可點回去
+        dlPath.textContent = '';
+        const parts = rel ? rel.split('/') : [];
+        const crumb = (label, target) => {
+          const a = document.createElement('a');
+          a.textContent = label;
+          a.addEventListener('click', () => loadDownloadDir(target));
+          dlPath.appendChild(a);
+        };
+        crumb(dlProject.split(/[\\/]/).filter(Boolean).pop() || dlProject, '');
+        parts.forEach((p, i) => {
+          dlPath.appendChild(document.createTextNode(' / '));
+          crumb(p, parts.slice(0, i + 1).join('/'));
+        });
+
+        const q = dlFilter.value.trim().toLowerCase();
+        const match = (n) => !q || n.toLowerCase().includes(q);
+        dlList.textContent = '';
+        const addRow = (cls, ico, name, meta, onClick) => {
+          const row = document.createElement('div');
+          row.className = 'dl-row ' + cls;
+          row.innerHTML = '<span class="ico"></span><span class="nm"></span><span class="meta"></span>';
+          row.children[0].textContent = ico;
+          row.children[1].textContent = name;
+          row.children[2].textContent = meta;
+          row.addEventListener('click', onClick);
+          dlList.appendChild(row);
+        };
+        if (rel) addRow('dir', '↩', '..（上一層）', '', () => loadDownloadDir(parts.slice(0, -1).join('/')));
+        const dirs = dlData.dirs.filter((d) => match(d.name));
+        const files = dlData.files.filter((f) => match(f.name));
+        dirs.forEach((d) => addRow('dir', '📁', d.name, '', () => loadDownloadDir(joinRel(rel, d.name))));
+        files.forEach((f) => addRow('file', '📄', f.name, `${fmtSize(f.size)} · ${fmtTime(f.mtime)}`, () => {
+          if (dlMode !== 'download') return;
+          triggerDownload(dlProject, joinRel(rel, f.name));
+          showToast(`開始下載：${f.name}`, fmtSize(f.size), 'ok', { ttl: 3000, clickToCopy: false });
+        }));
+        if (!dirs.length && !files.length) {
+          const e = document.createElement('div');
+          e.id = 'dlEmpty';
+          e.textContent = q ? '沒有符合的項目' : '這個資料夾是空的';
+          dlList.appendChild(e);
+        }
+      }
+      async function loadDownloadDir(rel) {
+        try {
+          const r = await fetch(`/api/files?token=${encodeURIComponent(token)}`
+            + `&project=${encodeURIComponent(dlProject)}&dir=${encodeURIComponent(rel || '')}`);
+          const data = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+          dlData = { dir: data.dir || '', dirs: data.dirs || [], files: data.files || [] };
+          dlFilter.value = '';
+          renderDownloadList();
+          dlList.scrollTop = 0;
+        } catch (e) {
+          showToast('無法讀取資料夾', String(e && e.message || e), 'bad', { ttl: 5000, clickToCopy: false });
+        }
+      }
+      async function openPicker(mode) {
+        const project = projectSel.value || '';
+        if (!project) { setStatus('bad', '請先選一個專案資料夾'); return; }
+        dlMode = mode;
+        dlModal.classList.toggle('upload', mode === 'upload');
+        dlIcon.textContent = mode === 'upload' ? '⬆' : '⬇';
+        dlProject = project;
+        dlData = null;
+        dlPath.textContent = '讀取中…';
+        dlList.textContent = '';
+        dlModal.classList.add('open');
+        await loadDownloadDir('');
+        if (!isTouch && mode === 'download') dlFilter.focus();
+      }
+      downloadBtn.addEventListener('click', () => openPicker('download'));
+      document.getElementById('dlUploadHere').addEventListener('click', () => fileInput.click());
+      dlFilter.addEventListener('input', () => { if (dlData) renderDownloadList(); });
+      document.getElementById('dlClose').addEventListener('click', closeDownloadModal);
+      dlModal.addEventListener('click', (e) => { if (e.target === dlModal) closeDownloadModal(); });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && dlModal.classList.contains('open')) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeDownloadModal();
+        }
+      }, true);
+
+      // 版面高度跟著「可視區」走：手機鍵盤彈出時，按鍵列會浮在鍵盤上方
+      function fitLayout() {
+        if (window.visualViewport) {
+          appEl.style.height = window.visualViewport.height + 'px';
+        } else {
+          appEl.style.height = window.innerHeight + 'px';
+        }
+        fit.fit();
+        sendResize();
+      }
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', fitLayout);
+        window.visualViewport.addEventListener('scroll', fitLayout);
+      }
+      window.addEventListener('resize', fitLayout);
+      window.addEventListener('orientationchange', () => setTimeout(fitLayout, 200));
+
+      (async () => {
+        setStatus('wait', '載入專案清單…');
+        await loadProjects();
+        fitLayout();
+        applyKeysVisibility();
+        setStatus('wait', '連線中…');
+        connect();
+      })();
+    })();
+  </script>
+</body>
+</html>

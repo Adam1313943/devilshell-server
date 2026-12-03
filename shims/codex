@@ -1,0 +1,43 @@
+#!/bin/sh
+# DevilShell 終端機裡的 codex：啟動互動畫面時加上 --no-daemon。
+# 原因：Codex 的共用背景程式只認得第一個啟動它的終端機，hook 會因此送錯或送不出通知。
+# 其他子指令（exec、login…）、舊版 Codex、已經自己指定的，都原樣執行。
+self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+real=
+old_ifs=$IFS; IFS=:
+for d in $PATH; do
+  [ -n "$d" ] || continue
+  if [ -f "$d/codex" ] && [ -x "$d/codex" ] && [ "$(CDPATH= cd -- "$d" 2>/dev/null && pwd -P)" != "$self_dir" ]; then
+    real=$d/codex; break
+  fi
+done
+IFS=$old_ifs
+if [ -z "$real" ]; then echo "codex: command not found" >&2; exit 127; fi
+
+add=1
+first=
+skip=
+for a in "$@"; do
+  case $a in
+    --no-daemon|--remote|--remote=*|-h|--help|-V|--version) add=; break ;;
+  esac
+  if [ -n "$skip" ]; then skip=; continue; fi
+  if [ -z "$first" ]; then
+    case $a in
+      --) first=$a ;;
+      # 後面要接一個值的選項
+      -c|--config|--enable|--disable|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir) skip=1 ;;
+      -*) ;;
+      *) first=$a ;;
+    esac
+  fi
+done
+case $first in
+  agents|exec|e|review|login|logout|mcp|mcp-server|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|debug|apply|a|queue|archive|unarchive|delete|migrate-rollouts|migrate-nfs-db|cloud|exec-server|features|help) add= ;;
+esac
+if [ -n "$add" ]; then
+  case $("$real" --help 2>/dev/null) in
+    *--no-daemon*) exec "$real" --no-daemon "$@" ;;
+  esac
+fi
+exec "$real" "$@"
