@@ -14,6 +14,7 @@ const transcript = require('./transcript');
 const chat = require('./chat');
 const { createStore, conversationId, resumeArgs } = require('./restore');
 const { M, text, langOf } = require('./i18n');
+const { bindExposure, requestIsPublic } = require('./exposure');
 const { OutputScanner, inspect, hasCodexDaemon, watchProcesses } = require('./detect');
 
 // 專案目錄有 .env 就自動載入，不管是 npm start、pm2 或其他服務管理工具啟動都吃得到設定。
@@ -343,6 +344,36 @@ const NOTIFY_URL = `http://${NOTIFY_HOST}:${PORT}/api/notify`;
 const app = express();
 app.disable('x-powered-by');
 
+// ---------- 公開網路警告（見 exposure.js）----------
+const exposure = bindExposure(HOSTS);
+let publicSeen = false;                  // 這次啟動後，有沒有人從公開網路連進來
+function warnPublic(lines) {
+  const bar = '!'.repeat(60);
+  console.warn(['', bar, ...lines.map((l) => `  ${l}`), bar, ''].join('\n'));
+}
+function notePublic(req) {
+  if (publicSeen || !requestIsPublic(req)) return;
+  publicSeen = true;
+  warnPublic([
+    '⚠️ 有人從公開的網際網路連到這台伺服器 / Someone reached this server from the public internet',
+    '拿到 token 的人就能控制這台電腦。請關掉路由器轉送、Tunnel 或 Funnel，改用 Tailscale。',
+    'Anyone with the token can control this computer. Turn off port forwarding, tunnels or Funnel, and use Tailscale.',
+  ]);
+}
+function warnExposure() {
+  if (exposure.level === 'public') {
+    warnPublic([
+      `⚠️ 這台伺服器開在公開的 IP 上 / This server listens on a public IP: ${exposure.addresses.join(', ')}`,
+      '網際網路上的人可能連得到；拿到 token 的人就能控制這台電腦，連線也沒有加密。',
+      'People on the internet may reach it. Anyone with the token can control this computer, and traffic is not encrypted.',
+      '請改成只監聽 Tailscale 位址 / Listen on your Tailscale address only.',
+    ]);
+  } else if (exposure.level === 'lan') {
+    console.warn('⚠️ 同一個網路的裝置都連得到，連線沒有加密 / Any device on this network can reach it, and traffic is not encrypted.');
+  }
+}
+app.use((req, res, next) => { notePublic(req); next(); });
+
 // 伺服器資訊（需 token）：App 用來測試連線與檢查相容性
 app.get('/api/info', (req, res) => {
   if (!reqTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
@@ -356,6 +387,7 @@ app.get('/api/info', (req, res) => {
     sessionBufferChars: SESSION_BUFFER_CHARS,
     maxUploadBytes: MAX_UPLOAD,
     chat: true,
+    publicAccess: exposure.level === 'public' || publicSeen,
     push: { configured: push.configured, error: push.configErrorText(langOf(req)), devices: push.deviceCount },
   });
 });
@@ -732,6 +764,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (req, socket, head) => {
+  notePublic(req);
   let url;
   try {
     url = new URL(req.url, `http://${req.headers.host}`);
@@ -1474,4 +1507,5 @@ server.listen(PORT, HOST, () => {
   // devilshell run 的輸出會寫進紀錄檔，不印 token（用 devilshell pair 看）
   console.log(`    http://<你的-tailscale-ip>:${PORT}/?token=${process.env.DEVILSHELL_HIDE_TOKEN ? '***' : TOKEN}`);
   console.log('==================================================');
+  warnExposure();
 });

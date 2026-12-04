@@ -14,6 +14,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
 const PKG = require('../package.json');
+const { bindExposure } = require('../exposure');
 const HOME = process.env.DEVILSHELL_HOME || path.join(os.homedir(), '.devilshell');
 const ENV_FILE = path.join(HOME, '.env');
 const LOG_FILE = path.join(HOME, 'server.log');
@@ -161,6 +162,17 @@ async function setup() {
   if (flag('--lan')) say(t('⚠️ 同一個網路的裝置都連得到，而且連線沒有加密。請只在信任的網路使用。', '⚠️ Any device on this network can reach it and traffic is not encrypted. Use trusted networks only.'));
   else if (!ts) say(t('⚠️ 沒找到 Tailscale，目前只有這台電腦連得到。請安裝並登入 Tailscale 後執行 devilshell setup --force。', '⚠️ Tailscale was not found, so only this computer can connect. Install and sign in to Tailscale, then run devilshell setup --force.'));
   say(t('\n接下來：\n  devilshell start    開始執行\n  devilshell pair     和手機配對\n  devilshell hooks    開啟 AI 通知', '\nNext:\n  devilshell start    start it\n  devilshell pair     pair your phone\n  devilshell hooks    turn on AI notifications'));
+}
+
+/// 背景執行時看不到伺服器的畫面，所以 start／restart／status／pair 也要警告
+function warnExposure(c, r) {
+  const e = bindExposure(c.hosts);
+  if (e.level === 'public' || (r && r.publicAccess)) {
+    say(t(`\n⚠️ 這台伺服器${e.level === 'public' ? `開在公開的 IP 上（${e.addresses.join(', ')}）` : '已經有人從公開的網際網路連進來'}。\n   拿到 token 的人就能控制這台電腦。請關掉路由器轉送、Tunnel 或 Funnel，改用 Tailscale。\n`,
+      `\n⚠️ ${e.level === 'public' ? `This server listens on a public IP (${e.addresses.join(', ')}).` : 'Someone has reached this server from the public internet.'}\n   Anyone with the token can control this computer. Turn off port forwarding, tunnels or Funnel, and use Tailscale.\n`));
+  } else if (e.level === 'lan') {
+    say(t('⚠️ 同一個網路的裝置都連得到，連線沒有加密。', '⚠️ Any device on this network can reach it, and traffic is not encrypted.'));
+  }
 }
 
 // ---------- 伺服器 ----------
@@ -336,10 +348,15 @@ WantedBy=default.target
 async function start() {
   const c = config();
   if (!MAC && !LINUX && !WIN) noService();
-  if (await info(c)) return say(t('✓ 已經在執行了', '✓ Already running'));
+  const running = await info(c);
+  if (running) {
+    say(t('✓ 已經在執行了', '✓ Already running'));
+    return warnExposure(c, running);
+  }
   service.start();
   if (!(await waitFor(c, true))) fail(t(`啟動失敗，請看：${LOG_FILE}`, `Could not start. See: ${LOG_FILE}`));
   say(t('✓ 已開始執行，以後登入會自動啟動', '✓ Running. It will start automatically when you log in.'));
+  warnExposure(c);
   if (LINUX) say(t('想在沒登入時也執行：sudo loginctl enable-linger $USER', 'To keep it running while logged out: sudo loginctl enable-linger $USER'));
 }
 
@@ -368,6 +385,7 @@ async function status() {
     if (s) say(t(`開著的終端機：${s.sessions.length}`, `Open terminals: ${s.sessions.length}`));
     say(r.push.configured ? t(`推播：可用，${r.push.devices} 台裝置`, `Push: ready, ${r.push.devices} device(s)`) : t(`推播：${r.push.error}`, `Push: ${r.push.error}`));
   }
+  warnExposure(c, r);
   say(t(`設定：${HOME}`, `Settings: ${HOME}`));
   if (!r) process.exitCode = 3;      // 給安裝程式判斷：0＝執行中
 }
@@ -376,7 +394,9 @@ async function pair() {
   const c = config({ local: true });
   const host = phoneHost(c);
   if (!host) fail(t('目前只有這台電腦連得到，沒辦法和手機配對。請先安裝 Tailscale，再執行 devilshell setup --force。', 'Only this computer can connect, so a phone cannot be paired. Install Tailscale, then run devilshell setup --force.'));
-  if (!(await info(c))) say(t('⚠️ 伺服器沒有在執行，請先執行 devilshell start\n', '⚠️ The server is not running. Run devilshell start first.\n'));
+  const running = await info(c);
+  warnExposure(c, running);
+  if (!running) say(t('⚠️ 伺服器沒有在執行，請先執行 devilshell start\n', '⚠️ The server is not running. Run devilshell start first.\n'));
   const url = `http://${host}:${c.port}/?token=${c.token}`;
   require('qrcode-terminal').generate(url, { small: true });
   say(t(`\n或在 App 按「新增伺服器」，貼上這個網址：\n  ${url}\n\n⚠️ 這個網址等於密碼，不要給別人看。`, `\nOr choose “Add Server” in the app and paste this URL:\n  ${url}\n\n⚠️ This URL works like a password. Keep it private.`));

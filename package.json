@@ -32,6 +32,7 @@
     "apns.js",
     "detect.js",
     "i18n.js",
+    "exposure.js",
     "transcript.js",
     "chat.js",
     "restore.js",
