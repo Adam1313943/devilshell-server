@@ -22,7 +22,7 @@ node bin/devilshell.js hooks     # optional: get notified when an AI is done or 
 
 Keep this folder where it is: the background service and the hooks run from it.
 
-When a message says `devilshell start`, type `node bin/devilshell.js start`. DevilShell is not on npm yet, so do not install a package with that name.
+DevilShell is not on npm yet, so do not install a package with that name.
 
 The `hooks` command edits the settings of the AI tools it finds and makes a backup first. Codex also asks you to trust the hooks: open Codex and type `/hooks`.
 

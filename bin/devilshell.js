@@ -30,7 +30,11 @@ const UNIT_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(
 const LOCALE = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG
   || (process.platform === 'win32' ? Intl.DateTimeFormat().resolvedOptions().locale : '');
 const ZH = /^zh/i.test(LOCALE);
-const t = (zh, en) => (ZH ? zh : en);
+// 提示裡的指令要能照著輸入：npm 安裝的是 devilshell，下載原始碼的是 node bin/devilshell.js
+const TYPED = ROOT.split(path.sep).includes('node_modules') ? 'devilshell'
+  : path.relative(process.cwd(), ROOT) === '' ? 'node bin/devilshell.js'
+    : `node "${path.join(ROOT, 'bin', 'devilshell.js')}"`;
+const t = (zh, en) => (ZH ? zh : en).replace(/\bdevilshell (?=[a-z])/g, () => `${TYPED} `);
 const say = (...a) => console.log(...a);
 function fail(msg) {
   console.error(msg);

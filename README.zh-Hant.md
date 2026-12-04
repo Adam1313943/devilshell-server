@@ -22,7 +22,7 @@ node bin/devilshell.js hooks     # 可以不做：AI 做完或需要你時發通
 
 裝好後不要移動這個資料夾，背景服務和通知都會用到它。
 
-畫面上寫 `devilshell start` 時，請輸入 `node bin/devilshell.js start`。DevilShell 還沒放到 npm，請不要安裝 npm 上同名的套件。
+DevilShell 還沒放到 npm，請不要安裝 npm 上同名的套件。
 
 `hooks` 會修改它找到的 AI 工具的設定，改之前先備份。Codex 還要你自己信任：打開 Codex，輸入 `/hooks`。
 
