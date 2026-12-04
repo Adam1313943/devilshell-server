@@ -6,6 +6,9 @@
 
 斷線後程式會繼續跑，重新連線就能接著用。
 
+> **DevilShell 請只在 Tailscale 這類私人網路裡使用，不要放到公開的網際網路上。**
+> 拿到 token 的人就能控制你的電腦。伺服器本身沒有 HTTPS，也沒有限制猜錯 token 的次數。路由器連接埠轉送、Tailscale Funnel、公開的 Tunnel，都會把它放到網際網路上。
+
 ## 安裝
 
 需要 Git 和 Node.js 20.12 以上。Linux 還需要 `make`、`g++` 和 `python3`。
@@ -40,7 +43,63 @@ node bin/devilshell.js restart
 
 ## 連線
 
-有 [Tailscale](https://tailscale.com) 時，`setup` 會用它的位址，只有你自己的裝置連得到。沒有的話，只有這台電腦連得到。`setup --lan` 開放區域網路，但連線沒有加密。
+有 [Tailscale](https://tailscale.com) 時，`setup` 會用它的位址，只有你自己的裝置連得到。沒有的話，只有這台電腦連得到。`setup --lan` 開放區域網路，但連線沒有加密。設定方式請看[設定 Tailscale](#設定-tailscale)。
+
+## 設定 Tailscale
+
+[Tailscale](https://tailscale.com) 會把你自己的裝置連成一個私人網路。手機在外面也連得到電腦，傳輸有加密，不用在路由器開連接埠。
+
+它是另一家公司的服務，有自己的帳號和使用條款。
+
+### 1. 兩台裝置都要安裝
+
+1. 在電腦[下載 Tailscale](https://tailscale.com/download) 並登入。Linux 請照該頁的步驟安裝，再執行 `sudo tailscale up`。
+2. 在手機或平板安裝 Tailscale App，登入**同一個帳號**。系統詢問 VPN 時，請允許。
+3. 打開 Tailscale App，確認兩台裝置都在清單裡。
+
+### 2. 連上 DevilShell
+
+還沒執行過 `setup` 的話，照上面的[安裝](#安裝)做就好，`setup` 會自己找到 Tailscale 位址。
+
+如果先執行過 `setup`，後來才裝 Tailscale，請再執行一次。這會換掉設定和 token，所有裝置都要重新配對。停止伺服器會關掉開著的終端機。
+
+```sh
+node bin/devilshell.js stop
+node bin/devilshell.js setup --force
+node bin/devilshell.js start
+node bin/devilshell.js pair
+```
+
+接著在 App 掃描 QR code，看到「已連線」後儲存。Mac 版請改成貼上網址。
+
+使用 DevilShell 時，兩台裝置的 Tailscale 都要開著。
+
+### 3. 可以不做：改用 HTTPS
+
+Tailscale 已經會加密 `http` 連線，大部分人可以跳過。
+
+1. 到 [Tailscale 管理頁](https://login.tailscale.com/admin/dns)的 DNS 頁面，打開 MagicDNS 和 HTTPS Certificates。**電腦名稱會出現在公開的憑證紀錄裡**，不想公開的話，請先改名。
+2. 在電腦執行下面的指令。埠號不是 `3000` 的話，請改成你的。Linux 可能要加 `sudo`。
+
+   ```sh
+   tailscale serve --bg --https=443 3000
+   tailscale serve status
+   ```
+
+3. 在 App 把伺服器網址改成畫面顯示的 `https://` 網址，token 不用改。
+
+這只會在你的 Tailscale 網路裡開放。不要用 `tailscale funnel`，它會把伺服器放到網際網路上。要關掉 HTTPS，執行 `tailscale serve --https=443 off`。
+
+### 連不上的時候
+
+| 問題 | 怎麼做 |
+|---|---|
+| App 連不上 | 確認 Tailscale 開著，兩台裝置登入同一個帳號 |
+| 以前可以，後來連不上 | 重新登入 Tailscale。登入預設 180 天後會到期。自己信任的電腦，可以在 Machines 頁面選 **Disable Key Expiry** |
+| `pair` 說只有這台電腦連得到 | 執行第 2 步的四行指令 |
+| 輸入 `100.x.x.x:3000` 這類網址連不上 | 前面加上 `http://`。沒寫的話，App 會用 `https` |
+| Mac 找不到 `tailscale` 指令 | 在 Tailscale App 的設定裡安裝 CLI。App Store 版請用 `/Applications/Tailscale.app/Contents/MacOS/Tailscale` |
+| 不確定伺服器有沒有在跑 | 在電腦執行 `node bin/devilshell.js status` |
 
 ## 安全
 

@@ -6,6 +6,9 @@ Use the terminal on your own Mac, Windows or Linux computer from your phone, tab
 
 Programs keep running when you disconnect. Reconnect and pick up where you left off.
 
+> **Use DevilShell only over a private network such as Tailscale. Do not put it on the public internet.**
+> Anyone who gets the access token can control your computer. The server has no HTTPS of its own and no limit on wrong token attempts. Router port forwarding, Tailscale Funnel and public tunnels all put it on the internet.
+
 ## Install
 
 You need Git and Node.js 20.12 or later. On Linux you also need `make`, `g++` and `python3`.
@@ -40,7 +43,63 @@ This version has been tested on macOS only. Windows and Linux are supported in c
 
 ## Connecting
 
-`setup` uses your [Tailscale](https://tailscale.com) address if you have one, so only your own devices can connect. Without Tailscale it listens on this computer only. `setup --lan` allows your local network; that traffic is not encrypted.
+`setup` uses your [Tailscale](https://tailscale.com) address if you have one, so only your own devices can connect. Without Tailscale it listens on this computer only. `setup --lan` allows your local network; that traffic is not encrypted. See [Set up Tailscale](#set-up-tailscale).
+
+## Set up Tailscale
+
+[Tailscale](https://tailscale.com) is a private network for your own devices. It lets your phone reach your computer from anywhere, and it encrypts the traffic. You do not need to open ports on your router.
+
+It is a separate service with its own account and terms.
+
+### 1. Install it on both devices
+
+1. On your computer, [download Tailscale](https://tailscale.com/download) and sign in. On Linux, follow the steps on that page, then run `sudo tailscale up`.
+2. On your phone or tablet, install the Tailscale app and sign in with **the same account**. Allow the VPN when asked.
+3. Check that both devices are listed in the Tailscale app.
+
+### 2. Connect DevilShell
+
+If you have not run `setup` yet, follow [Install](#install) above. `setup` finds your Tailscale address by itself.
+
+If you ran `setup` before you installed Tailscale, run it again. This replaces your settings and token, so pair every device again. Stopping the server closes open terminals.
+
+```sh
+node bin/devilshell.js stop
+node bin/devilshell.js setup --force
+node bin/devilshell.js start
+node bin/devilshell.js pair
+```
+
+Then scan the QR code in the app, check that it says connected, and save. On a Mac, paste the address instead.
+
+Keep Tailscale on, on both devices, while you use DevilShell.
+
+### 3. Optional: use HTTPS
+
+Tailscale already encrypts the `http` connection, so most people can skip this.
+
+1. On the DNS page of the [Tailscale admin console](https://login.tailscale.com/admin/dns), turn on MagicDNS and HTTPS Certificates. **Your computer's name will be listed in a public certificate log.** Rename it first if the name is private.
+2. On your computer, run this. Change `3000` if your port is different. On Linux you may need `sudo`.
+
+   ```sh
+   tailscale serve --bg --https=443 3000
+   tailscale serve status
+   ```
+
+3. In the app, change the server address to the `https://` address it shows. Keep the same token.
+
+This shares the server inside your Tailscale network only. Do not use `tailscale funnel`, which puts it on the internet. To turn HTTPS off, run `tailscale serve --https=443 off`.
+
+### If it does not connect
+
+| Problem | Try this |
+|---|---|
+| The app cannot connect | Check that Tailscale is on and both devices use the same account |
+| It worked before, then stopped | Sign in to Tailscale again. By default, sign-ins expire after 180 days. For a computer you trust, you can choose **Disable Key Expiry** on the Machines page |
+| `pair` says only this computer can connect | Run the four commands in step 2 |
+| An address such as `100.x.x.x:3000` does not work | Type `http://` in front of it. Without it, the app uses `https` |
+| `tailscale` is not found on a Mac | In the Tailscale app, open Settings and install the CLI. For the App Store version, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` |
+| You are not sure the server is running | Run `node bin/devilshell.js status` on the computer |
 
 ## Security
 
