@@ -44,11 +44,48 @@ This version has been tested on macOS only. Windows and Linux are supported in c
 
 ## Security
 
-Anyone with the access token can run commands as you. Treat the token and the QR code like a password.
+DevilShell lets a phone use your computer's terminal. Anyone with the access token can run commands as you, read and change your files, and use the AI tools you are signed in to. Treat the token and the QR code like a password.
 
-- Do not put this server on the public internet, and do not use Tailscale Funnel.
-- The server uses plain HTTP. Use Tailscale, or `tailscale serve` for HTTPS.
-- The web page saves the token in the browser. Use it only on your own devices.
+### What protects you
+
+- **Access token:** `setup` creates a long random token. Every request that reads or controls something needs it.
+- **Who can connect:** `setup` does not open the server to the internet. With Tailscale, it listens on your Tailscale address and this computer. Without Tailscale, it listens on this computer only.
+- **Settings file:** the token is stored in `~/.devilshell/.env`. On macOS and Linux, only your user account can read it.
+- **App:** the iOS and Mac app keeps the token in Keychain, which can sync through your own iCloud. The app can also be locked with Face ID, Touch ID or a passcode.
+
+### Is the connection encrypted?
+
+| How you connect | Encrypted? |
+|---|---|
+| Tailscale address, `http://100.x.x.x:3000` | Yes, by Tailscale |
+| `https://` address from `tailscale serve` | Yes, by Tailscale and HTTPS |
+| Local network, `setup --lan` | **No.** Others on the network may be able to see the token and your terminal |
+
+The QR code uses `http`. With a Tailscale address, the traffic between your devices is still encrypted.
+
+### What it does not protect against
+
+- There is no limit on wrong token attempts, and there are no separate users or permissions. One token gives full access.
+- The project list limits which folders the file browser can open. It does not limit the terminal.
+- Anyone who shares your Tailscale network may reach the server, depending on your Tailscale access rules. They still need the token.
+- The server runs as you. It cannot protect you from other programs running under your account.
+
+### Stay safe
+
+- Do not put the server on the public internet. Do not use port forwarding or Tailscale Funnel.
+- Use `--lan` only on a network you trust.
+- Do not share screenshots of the QR code, or the full web address. Both contain the token.
+- The web page saves the token in the browser, and the address may stay in the browser history. Use it only on your own devices.
+- Do not run the server as root or administrator.
+
+### If someone may have your token
+
+1. If a device is lost, remove it from your Tailscale account.
+2. Run `node bin/devilshell.js stop`. This closes open terminals.
+3. In `~/.devilshell/.env`, change `DEVILSHELL_TOKEN` to a new random value. This makes one: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
+4. Delete `~/.devilshell/devices.json`, so that lost devices stop getting notifications.
+5. Run `node bin/devilshell.js start`.
+6. Pair your devices again.
 
 To report a security problem, see [SECURITY.md](SECURITY.md).
 

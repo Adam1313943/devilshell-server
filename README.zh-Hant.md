@@ -44,11 +44,48 @@ node bin/devilshell.js restart
 
 ## 安全
 
-拿到 token 的人，可以用你的身分執行任何指令。請把 token 和 QR code 當成密碼保管。
+DevilShell 讓手機操作你電腦的終端機。拿到 token 的人，可以用你的身分執行指令、讀取和修改檔案，也能使用你已登入的 AI 工具。請把 token 和 QR code 當成密碼保管。
 
-- 不要把伺服器放到公開網路上，也不要用 Tailscale Funnel。
-- 伺服器只有 HTTP。請搭配 Tailscale，要 HTTPS 就用 `tailscale serve`。
-- 網頁會把 token 存在瀏覽器，只在自己的裝置上使用。
+### 有哪些保護
+
+- **token：** `setup` 會產生一組很長的隨機 token。讀取資料或操作電腦的要求，都要有 token。
+- **誰連得到：** `setup` 不會把伺服器開放到網際網路。有 Tailscale 時，只開放 Tailscale 位址和這台電腦；沒有的話，只有這台電腦連得到。
+- **設定檔：** token 存在 `~/.devilshell/.env`。在 macOS 和 Linux 上，只有你的使用者帳號能讀。
+- **App：** iOS 和 Mac App 把 token 存在鑰匙圈，可以透過你自己的 iCloud 同步。App 也能用 Face ID、Touch ID 或密碼上鎖。
+
+### 連線有加密嗎
+
+| 怎麼連 | 有加密嗎 |
+|---|---|
+| Tailscale 位址 `http://100.x.x.x:3000` | 有，由 Tailscale 加密 |
+| `tailscale serve` 的 `https://` 網址 | 有，Tailscale 加上 HTTPS |
+| 區域網路 `setup --lan` | **沒有**，同網路的人可能看得到 token 和終端機內容 |
+
+QR code 用的是 `http`。只要是 Tailscale 位址，裝置之間的傳輸仍然有加密。
+
+### 哪些保護不到
+
+- 沒有限制輸入錯誤 token 的次數，也沒有分使用者或權限。有 token 就有全部權限。
+- 專案清單只限制檔案瀏覽能打開的資料夾，不會限制終端機。
+- 同一個 Tailscale 網路裡的其他人，可能連得到伺服器，要看你的 Tailscale 存取規則。但他們還是需要 token。
+- 伺服器用你的身分執行，擋不住你帳號底下的其他程式。
+
+### 怎麼用比較安全
+
+- 不要把伺服器放到公開網路上。不要用路由器的連接埠轉送，也不要用 Tailscale Funnel。
+- 只在信任的網路使用 `--lan`。
+- 不要分享 QR code 的截圖或完整網址，裡面都有 token。
+- 網頁會把 token 存在瀏覽器，網址也可能留在瀏覽紀錄，只在自己的裝置上使用。
+- 不要用 root 或系統管理員身分執行伺服器。
+
+### token 可能外流時
+
+1. 裝置遺失的話，先從 Tailscale 帳號移除那台裝置。
+2. 執行 `node bin/devilshell.js stop`。這會關掉開著的終端機。
+3. 把 `~/.devilshell/.env` 的 `DEVILSHELL_TOKEN` 換成新的隨機值。可以用這行產生：`node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
+4. 刪除 `~/.devilshell/devices.json`，遺失的裝置就不會再收到通知。
+5. 執行 `node bin/devilshell.js start`。
+6. 重新配對你的裝置。
 
 回報安全問題請看 [SECURITY.md](SECURITY.md)。
 

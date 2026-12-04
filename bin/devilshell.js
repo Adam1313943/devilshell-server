@@ -79,10 +79,10 @@ function help() {
 }
 
 // ---------- 設定 ----------
-function readEnv() {
+function readEnv(file = ENV_FILE) {
   const env = {};
   let raw;
-  try { raw = fs.readFileSync(ENV_FILE, 'utf8'); } catch { return null; }
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { return null; }
   for (const line of raw.split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/);
     if (m) env[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
@@ -90,8 +90,10 @@ function readEnv() {
   return env;
 }
 
-function config() {
-  const env = readEnv();
+// local：沒有 ~/.devilshell/.env 時，改看程式資料夾的 .env（直接執行 server.js 的安裝方式）。
+// 只給不會改動服務的指令用（pair、claude、codex），start／stop 這些不看。
+function config({ local = false } = {}) {
+  const env = readEnv() || (local && !process.env.DEVILSHELL_HOME ? readEnv(path.join(ROOT, '.env')) : null);
   if (!env || !env.DEVILSHELL_TOKEN) fail(t('還沒設定。請先執行：devilshell setup', 'Not set up yet. Run: devilshell setup'));
   const hosts = (env.DEVILSHELL_HOST || '127.0.0.1').split(',').map((x) => x.trim()).filter(Boolean);
   const any = hosts.includes('0.0.0.0');
@@ -371,7 +373,7 @@ async function status() {
 }
 
 async function pair() {
-  const c = config();
+  const c = config({ local: true });
   const host = phoneHost(c);
   if (!host) fail(t('目前只有這台電腦連得到，沒辦法和手機配對。請先安裝 Tailscale，再執行 devilshell setup --force。', 'Only this computer can connect, so a phone cannot be paired. Install Tailscale, then run devilshell setup --force.'));
   if (!(await info(c))) say(t('⚠️ 伺服器沒有在執行，請先執行 devilshell start\n', '⚠️ The server is not running. Run devilshell start first.\n'));
@@ -387,7 +389,7 @@ function hooks(args) {
 
 // ---------- devilshell claude / codex ----------
 async function tool(name) {
-  const c = config();
+  const c = config({ local: true });
   if (process.env.DEVILSHELL_SESSION_ID) fail(t(`這裡已經是 DevilShell 終端機，直接執行 ${name} 就好。`, `This is already a DevilShell terminal. Just run ${name}.`));
   if (!process.stdin.isTTY || !process.stdout.isTTY) fail(t('要在終端機裡執行', 'Run this in a terminal'));
   if (!(await info(c))) fail(t('伺服器沒有在執行，請先執行 devilshell start', 'The server is not running. Run devilshell start first.'));
