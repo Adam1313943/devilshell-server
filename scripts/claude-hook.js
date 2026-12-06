@@ -68,7 +68,8 @@ function send(data) {
   fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-devilshell-hook': secret },
-    body: JSON.stringify({ sessionId, event, message, wants, tool, transcript, cwd, code: event === 'exit' ? parseInt(process.argv[3], 10) : undefined }),
+    // pid：伺服器用來分辨是不是「AI 底下又開的 AI」（例如 claude 自己執行 claude -p），那種的不算
+    body: JSON.stringify({ sessionId, event, message, wants, tool, transcript, cwd, pid: process.pid, code: event === 'exit' ? parseInt(process.argv[3], 10) : undefined }),
     signal: AbortSignal.timeout(2500),
   })
     .catch(() => {})

@@ -15,7 +15,7 @@ const chat = require('./chat');
 const { createStore, conversationId, resumeArgs } = require('./restore');
 const { M, text, langOf } = require('./i18n');
 const { bindExposure, requestIsPublic } = require('./exposure');
-const { OutputScanner, inspect, hasCodexDaemon, watchProcesses } = require('./detect');
+const { OutputScanner, inspect, nestedAi, hasCodexDaemon, watchProcesses } = require('./detect');
 
 // 專案目錄有 .env 就自動載入，不管是 npm start、pm2 或其他服務管理工具啟動都吃得到設定。
 // 已存在的環境變數（含 --env-file 載入的）不會被覆蓋。需 Node 20.12+ / 21.7+。
@@ -427,12 +427,29 @@ app.post('/api/notify', express.json({ limit: '16kb' }), (req, res) => {
   const a = Buffer.from(given);
   const b = Buffer.from(HOOK_SECRET);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'unauthorized' });
-  const { sessionId, event, message, code, tool, wants, transcript: file, cwd } = req.body || {};
+  const { sessionId, event, message, code, tool, wants, transcript: file, cwd, pid } = req.body || {};
   if (event !== 'stop' && event !== 'notification' && event !== 'start' && event !== 'exit' && event !== 'installed') return res.status(400).json({ error: 'unknown event' });
   const s = sessions.get(String(sessionId || ''));
   if (!s) return res.status(404).json({ error: 'session not found' });
-  res.json({ ok: true });
-  if (event === 'installed') return detectTools();
+  if (event === 'installed') {
+    res.json({ ok: true });
+    return detectTools();
+  }
+  // 舊版 hook 沒帶 pid：照舊處理
+  if (!Number.isInteger(pid) || pid <= 0) {
+    res.json({ ok: true });
+    return hookEvent(s, req.body);
+  }
+  // 先查程式清單再回應：hook 還在等回應，它和上層的 AI 都還在清單裡
+  listProcesses((procs) => {
+    const nested = nestedAi(procs, pid, s.term.pid, event, AI_NAMES);
+    res.json({ ok: true, ignored: nested || undefined });
+    if (!nested && sessions.has(s.id)) hookEvent(s, req.body);
+  });
+});
+
+function hookEvent(s, body) {
+  const { event, message, code, tool, wants, transcript: file, cwd } = body || {};
   if (event === 'exit') return aiExited(s, s.tool, Number.isInteger(code) ? code : null);
   const msg = typeof message === 'string' ? message.slice(0, 200) : undefined;
   // 沒帶工具名稱＝claude
@@ -447,7 +464,7 @@ app.post('/api/notify', express.json({ limit: '16kb' }), (req, res) => {
     return codexHook(s, event, name ? M('wantsTool', { name }) : msg, log);
   }
   acceptHook(s, event, msg, tool, log);
-});
+}
 
 /// AI 已經不在了：前端回到終端機畫面
 function endChat(s) {

@@ -263,4 +263,23 @@ function watchProcesses(needed, onScan, intervalMs = 5000) {
   };
 }
 
-module.exports = { OutputScanner, parseNotification, aiToolOf, inspect, hasCodexDaemon, watchProcesses };
+/// hook 是不是來自「AI 底下又開的 AI」（例如 claude 用 Bash 執行 claude -p）：
+/// 從 hook 往上走到終端機，數有幾段 AI（直接相連的算同一段，例如 node codex.js → codex 執行檔）。
+/// 一般事件由 AI 自己執行，超過一段就是巢狀；exit 在 AI 結束後才送，上面還有任何 AI 就是巢狀。
+/// 走不到終端機（找不到程式、Codex 共用背景程式）就當成不是
+function nestedAi(procs, pid, root, event, names) {
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
+  let groups = 0;
+  let prevAi = false;
+  let p = byPid.get(pid);
+  for (let guard = 0; p && guard < 64; guard += 1) {
+    if (p.pid === root) return event === 'exit' ? groups >= 1 : groups >= 2;
+    const ai = !!aiToolOf(p, names);
+    if (ai && !prevAi) groups += 1;
+    prevAi = ai;
+    p = byPid.get(p.ppid);
+  }
+  return false;
+}
+
+module.exports = { OutputScanner, parseNotification, aiToolOf, inspect, nestedAi, hasCodexDaemon, watchProcesses };
