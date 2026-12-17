@@ -2,6 +2,7 @@
 
 const http = require('http');
 const path = require('path');
+const util = require('util');
 const crypto = require('crypto');
 const os = require('os');
 const fs = require('fs');
@@ -12,6 +13,7 @@ const pty = require('node-pty');
 const { createPush } = require('./push');
 const transcript = require('./transcript');
 const chat = require('./chat');
+const screen = require('./screen');
 const { createStore, conversationId, resumeArgs } = require('./restore');
 const { M, text, langOf } = require('./i18n');
 const { bindExposure, requestIsPublic } = require('./exposure');
@@ -19,10 +21,29 @@ const { OutputScanner, inspect, nestedAi, hasCodexDaemon, watchProcesses } = req
 
 // 專案目錄有 .env 就自動載入，不管是 npm start、pm2 或其他服務管理工具啟動都吃得到設定。
 // 已存在的環境變數（含 --env-file 載入的）不會被覆蓋。需 Node 20.12+ / 21.7+。
+// 改了 .env 不用重啟：存檔後自動重新讀取（見檔案後面的 reloadEnv）
+const ENV_FILE = path.join(__dirname, '.env');
+// 由 .env 提供的設定（啟動前就有的環境變數優先，不歸 .env 管，熱重載也不動它們）
+const envOwned = new Set();
+function readEnvFile() {
+  try {
+    const raw = fs.readFileSync(ENV_FILE, 'utf8');
+    return typeof util.parseEnv === 'function' ? util.parseEnv(raw) : null;
+  } catch {
+    return null;
+  }
+}
 {
-  const envFile = path.join(__dirname, '.env');
-  if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
-    process.loadEnvFile(envFile);
+  const parsed = readEnvFile();
+  if (parsed) {
+    for (const [k, v] of Object.entries(parsed)) {
+      // 值跟 .env 一樣＝用 node --env-file=.env 載入的（pm2 的 ecosystem.config.js），也歸 .env 管
+      if (k in process.env && process.env[k] !== v) continue;
+      process.env[k] = v;
+      envOwned.add(k);
+    }
+  } else if (fs.existsSync(ENV_FILE) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(ENV_FILE); // 舊版 Node 沒有 util.parseEnv：照舊載入，但不能熱重載
   }
 }
 
@@ -62,16 +83,17 @@ const TOOLS = [
     install: { unix: 'curl -fsSL https://opencode.ai/v2/install | bash', win: 'npm install -g @opencode/cli' } },
   { id: 'qwen', label: 'Qwen Code', env: 'DEVILSHELL_QWEN', def: 'qwen', newline: '\n', nodeMin: 22,
     install: { unix: 'npm install -g @qwen-code/qwen-code@latest', win: 'npm install -g @qwen-code/qwen-code@latest' } },
-].map((t) => {
-  const custom = (process.env[t.env] || '').trim();
-  return {
-    ...t,
-    cmd: custom || t.def,
-    available: null,
+].map((t) => ({ ...t, available: null }));
+/// 依環境變數設定各工具的啟動指令（啟動時與 .env 重載時）
+function applyToolCmds() {
+  for (const t of TOOLS) {
+    const custom = (process.env[t.env] || '').trim();
+    t.cmd = custom || t.def;
     // 使用者自訂了啟動指令：不知道該怎麼裝
-    installCmd: custom || !t.install ? null : IS_WIN ? t.install.win : t.install.unix,
-  };
-});
+    t.installCmd = custom || !t.install ? null : IS_WIN ? t.install.win : t.install.unix;
+  }
+}
+applyToolCmds();
 const toolById = (id) => TOOLS.find((t) => t.id === id) || null;
 // 進階：若設了 DEVILSHELL_CMD，就直接用它（忽略上面的 shell 邏輯）
 const OVERRIDE_CMD = process.env.DEVILSHELL_CMD || '';
@@ -117,7 +139,7 @@ function detectTools() {
 }
 
 // 預設工作目錄
-const DEFAULT_CWD = process.env.DEVILSHELL_CWD || os.homedir();
+let DEFAULT_CWD = process.env.DEVILSHELL_CWD || os.homedir();
 
 // 專案來源（三種可同時使用，會自動合併去重）：
 //   DEVILSHELL_PROJECT_LIST：直接用環境變數列專案（最簡單）
@@ -129,23 +151,27 @@ const DEFAULT_CWD = process.env.DEVILSHELL_CWD || os.homedir();
 //       例：DEVILSHELL_PROJECT_ROOT="/Volumes/Data/Work|2; ~"
 //       多個時，專案名稱前面會加上母資料夾名稱（例：Work / Mac / App）以便區分
 //   DEVILSHELL_PROJECTS：projects.json 路徑（手動列專案，格式見 projects.example.json）
-const PROJECT_LIST = process.env.DEVILSHELL_PROJECT_LIST || '';
-const PROJECT_ROOT = process.env.DEVILSHELL_PROJECT_ROOT || '';
-// 掃描 PROJECT_ROOT 的最大深度（1＝只第一層；2＝含子資料夾…）。過深會讓清單過大、每次連線變慢。
-const PROJECT_DEPTH = Math.max(1, parseInt(process.env.DEVILSHELL_PROJECT_DEPTH || '1', 10) || 1);
-// 掃描時略過的雜訊資料夾（不分大小寫）
-const PROJECT_SKIP = new Set(
-  ['node_modules', '.git', '$RECYCLE.BIN', 'System Volume Information', '.svn', '.hg', 'dist', 'build', '.cache']
-    .map((s) => s.toLowerCase())
-);
-// 額外要略過的資料夾名稱（逗號/分號分隔，不分大小寫），例如掃 C:\ 時排除 Windows、Program Files
-for (const s of (process.env.DEVILSHELL_PROJECT_EXCLUDE || '').split(/[,;\n]/)) {
-  if (s.trim()) PROJECT_SKIP.add(s.trim().toLowerCase());
+let PROJECT_LIST, PROJECT_ROOT, PROJECT_DEPTH, PROJECT_SKIP, PROJECTS_FILE;
+function applyProjectConfig() {
+  PROJECT_LIST = process.env.DEVILSHELL_PROJECT_LIST || '';
+  PROJECT_ROOT = process.env.DEVILSHELL_PROJECT_ROOT || '';
+  // 掃描 PROJECT_ROOT 的最大深度（1＝只第一層；2＝含子資料夾…）。過深會讓清單過大、每次連線變慢。
+  PROJECT_DEPTH = Math.max(1, parseInt(process.env.DEVILSHELL_PROJECT_DEPTH || '1', 10) || 1);
+  // 掃描時略過的雜訊資料夾（不分大小寫）
+  PROJECT_SKIP = new Set(
+    ['node_modules', '.git', '$RECYCLE.BIN', 'System Volume Information', '.svn', '.hg', 'dist', 'build', '.cache']
+      .map((s) => s.toLowerCase())
+  );
+  // 額外要略過的資料夾名稱（逗號/分號分隔，不分大小寫），例如掃 C:\ 時排除 Windows、Program Files
+  for (const s of (process.env.DEVILSHELL_PROJECT_EXCLUDE || '').split(/[,;\n]/)) {
+    if (s.trim()) PROJECT_SKIP.add(s.trim().toLowerCase());
+  }
+  PROJECTS_FILE = process.env.DEVILSHELL_PROJECTS || path.join(__dirname, 'projects.json');
 }
-const PROJECTS_FILE = process.env.DEVILSHELL_PROJECTS || path.join(__dirname, 'projects.json');
+applyProjectConfig();
 
 // 存取權杖：未設定就隨機產生一組並印出來
-const TOKEN = process.env.DEVILSHELL_TOKEN || crypto.randomBytes(16).toString('hex');
+let TOKEN = process.env.DEVILSHELL_TOKEN || crypto.randomBytes(16).toString('hex');
 
 // 補強 PATH，確保能找到 ~/.local/bin 之類的 claude
 const EXTRA_PATH = [
@@ -269,7 +295,7 @@ function buildProjects(lang) {
 }
 
 // 「新聊天」專用的資料夾：不屬於任何專案的對話都在這裡
-const CHAT_DIR = process.env.DEVILSHELL_CHAT_DIR || path.join(os.homedir(), 'DevilShell', 'Chat');
+let CHAT_DIR = process.env.DEVILSHELL_CHAT_DIR || path.join(os.homedir(), 'DevilShell', 'Chat');
 function chatDir() {
   try {
     fs.mkdirSync(CHAT_DIR, { recursive: true });
@@ -483,12 +509,16 @@ function chatInput(s, data) {
       sendJson(s.ws, { t: 'chatRefused', text: data });
       return;
     }
-    s.lastInput = Date.now();
-    s.attention = false;
-    // 文字與 Enter 分兩次送；多行用貼上標記包起來，AI 才會當成一則訊息
-    s.term.write(data.includes('\n') ? `\x1b[200~${data}\x1b[201~` : data);
-    setTimeout(() => { if (sessions.has(s.id)) s.term.write('\r'); }, 80);
+    sendText(s, data);
   });
+}
+
+/// 送一則文字再按 Enter：文字與 Enter 分兩次送；多行用貼上標記包起來，AI 才會當成一則訊息
+function sendText(s, data) {
+  s.lastInput = Date.now();
+  s.attention = false;
+  s.term.write(data.includes('\n') ? `\x1b[200~${data}\x1b[201~` : data);
+  setTimeout(() => { if (sessions.has(s.id)) s.term.write('\r'); }, 80);
 }
 
 /// 記下這個終端機的 AI 對話紀錄在哪，並告訴前端可以用聊天畫面
@@ -545,7 +575,7 @@ app.get('/api/projects', (req, res) => {
 // 上傳檔案到白名單專案目錄或其子資料夾（需 token）。請求 body 就是檔案原始位元組，
 // 檔名與目的地用 query 帶（?token=&project=&dir=&name=），不引入 multipart 套件。
 // dir 是相對於專案根目錄的子資料夾（可省略＝根目錄），解析後必須仍落在專案目錄內。
-const MAX_UPLOAD = parseInt(process.env.DEVILSHELL_MAX_UPLOAD || String(200 * 1024 * 1024), 10);
+let MAX_UPLOAD = parseInt(process.env.DEVILSHELL_MAX_UPLOAD || String(200 * 1024 * 1024), 10);
 app.post('/api/upload', (req, res) => {
   if (!reqTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
 
@@ -808,7 +838,7 @@ server.on('upgrade', (req, socket, head) => {
 // 同一個 session id 重連就接回去並補送斷線期間的輸出。
 // 斷線超過 SESSION_TTL_MIN 分鐘沒人接回才真的關掉（0＝斷線立刻關，舊行為）。
 // 注意：session 存在 node 記憶體裡，服務重啟後全部消失。
-const SESSION_TTL_MIN = Math.max(0, parseFloat(process.env.DEVILSHELL_SESSION_TTL_MIN || '180') || 0);
+let SESSION_TTL_MIN = Math.max(0, parseFloat(process.env.DEVILSHELL_SESSION_TTL_MIN || '180') || 0);
 // 每個 session 保留最近多少字元的輸出（重新整理網頁時用來重建畫面）
 const SESSION_BUFFER_CHARS = Math.max(
   64 * 1024,
@@ -873,6 +903,7 @@ function destroySession(s, reason) {
   clearTimeout(s.expireTimer);
   clearTimeout(s.warnTimer);
   clearTimeout(s.bellTimer);
+  screen.dispose(s);
   console.log(`[${new Date().toISOString()}] 關閉 session ${s.id.slice(0, 8)}（${reason}），剩 ${sessions.size} 個`);
   killProcessTree(s.term.pid);
   try {
@@ -958,6 +989,8 @@ function attach(s, ws, since, resumed) {
     } else if (msg.type === 'resize' && msg.cols && msg.rows) {
       try {
         s.term.resize(msg.cols, msg.rows);
+        s.cols = msg.cols;
+        s.rows = msg.rows;
       } catch {}
     } else if (msg.type === 'end') {
       // 使用者主動結束（例如「套用並連線」換專案）：不保留，直接關
@@ -976,16 +1009,22 @@ function attach(s, ws, since, resumed) {
     console.log(
       `[${new Date().toISOString()}] 斷線 from ${s.peer}，session ${s.id.slice(0, 8)} 保留 ${SESSION_TTL_MIN} 分鐘`
     );
-    s.detachedAt = Date.now();
-    saveSessions();
-    s.expireTimer = setTimeout(() => destroySession(s, '斷線逾時'), SESSION_TTL_MIN * 60 * 1000);
-    // 關閉前 10 分鐘提醒（保留時間夠長時才提醒）
-    if (SESSION_TTL_MIN >= 20) {
-      s.warnTimer = setTimeout(() => {
-        sendPush('expiring', s, M('expiringSoon'));
-      }, (SESSION_TTL_MIN - 10) * 60 * 1000);
-    }
+    keepDetached(s);
   });
+}
+
+/// 沒有人連著：開始計時，逾時就關掉
+function keepDetached(s) {
+  s.detachedAt = Date.now();
+  saveSessions();
+  if (SESSION_TTL_MIN <= 0) return;
+  s.expireTimer = setTimeout(() => destroySession(s, '斷線逾時'), SESSION_TTL_MIN * 60 * 1000);
+  // 關閉前 10 分鐘提醒（保留時間夠長時才提醒）
+  if (SESSION_TTL_MIN >= 20) {
+    s.warnTimer = setTimeout(() => {
+      sendPush('expiring', s, M('expiringSoon'));
+    }, (SESSION_TTL_MIN - 10) * 60 * 1000);
+  }
 }
 
 /// 推播用的 session 摘要
@@ -1160,6 +1199,10 @@ app.get('/api/sessions', (req, res) => {
     lastActive: s.lastActive,
     attached: !!s.ws,
     notifyOnce: s.notifyOnce,
+    // AI 在等使用者回應（權限確認、提問）；有人看過或輸入後清除
+    attention: !!s.attention,
+    // false＝正在跑；true＝服務重啟前的，還沒接回（要有人用 WebSocket 打開才會重開）
+    restorable: false,
     peer: s.ws ? s.peer : null,
     // 斷線中的 session 何時會被關掉
     expiresAt: s.detachedAt && SESSION_TTL_MIN > 0 ? s.detachedAt + SESSION_TTL_MIN * 60 * 1000 : null,
@@ -1168,7 +1211,7 @@ app.get('/api/sessions', (req, res) => {
   for (const e of restorable.values()) {
     list.push({
       id: e.id, title: e.title, project: e.project || '', cwd: e.cwd, autostart: !!e.log, tool: e.tool || null,
-      created: e.created || 0, lastActive: e.detachedAt || 0, attached: false, notifyOnce: !!e.notifyOnce, peer: null,
+      created: e.created || 0, lastActive: e.detachedAt || 0, attached: false, notifyOnce: !!e.notifyOnce, peer: null, restorable: true,
       expiresAt: SESSION_TTL_MIN > 0 ? e.detachedAt + SESSION_TTL_MIN * 60 * 1000 : null,
     });
   }
@@ -1219,6 +1262,54 @@ app.get('/api/chat', async (req, res) => {
 });
 
 // 關閉指定 session（需 token）
+// 目前畫面（需 token）?id= → { cols, rows, cursor, lines, dim }（見 screen.js）。不用接上 WebSocket，不會搶走別人正在看的 session
+app.get('/api/screen', async (req, res) => {
+  if (!reqTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  const s = sessions.get(String(req.query.id || ''));
+  if (!s) return res.status(404).json({ error: 'not found' });
+  try {
+    res.set('Cache-Control', 'no-store').json(await screen.read(s));
+  } catch (e) {
+    console.log(`[${new Date().toISOString()}] [screen] 失敗：${e.message}`);
+    res.status(500).json({ error: 'failed' });
+  }
+});
+
+// 送輸入（需 token）?id=，JSON body：{ text } 送一則訊息並按 Enter；{ keys } 原樣送出按鍵（選單用的數字、方向鍵、Enter、Esc）
+app.post('/api/input', express.json({ limit: '1mb' }), (req, res) => {
+  if (!reqTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  const s = sessions.get(String(req.query.id || ''));
+  if (!s) return res.status(404).json({ error: 'not found' });
+  const { text, keys } = req.body || {};
+  if (typeof text === 'string' && text.trim()) {
+    sendText(s, text.replace(/\x1b/g, ''));
+  } else if (typeof keys === 'string' && keys && keys.length <= 64) {
+    s.lastInput = Date.now();
+    s.attention = false;
+    s.term.write(keys);
+  } else {
+    return res.status(400).json({ error: 'bad request' });
+  }
+  res.json({ ok: true });
+});
+
+// 接回服務重啟前的終端機（需 token）?id=：不用接上 WebSocket（手錶經 iPhone 用）。已經在跑的直接回 ok
+app.post('/api/sessions/restore', (req, res) => {
+  if (!reqTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
+  const id = String(req.query.id || '');
+  if (sessions.has(id)) return res.json({ ok: true });
+  const saved = restorable.get(id);
+  if (!saved) return res.status(404).json({ error: 'not found' });
+  restorable.delete(id);
+  try {
+    spawnSession(new URLSearchParams(), saved, req.socket.remoteAddress, langOf(req), null);
+  } catch (e) {
+    console.log(`[${new Date().toISOString()}] [restore] 失敗：${e.message}`);
+    return res.status(500).json({ error: 'failed' });
+  }
+  res.json({ ok: true });
+});
+
 app.post('/api/sessions/kill', (req, res) => {
   if (!reqTokenOk(req)) return res.status(401).json({ error: 'unauthorized' });
   const s = sessions.get(String(req.query.id || ''));
@@ -1371,6 +1462,12 @@ wss.on('connection', (ws, req, params) => {
   // 服務重啟前的終端機：用同一個 id 重開，並接回對話
   const saved = (sid && !existing && restorable.get(sid)) || null;
   if (saved) restorable.delete(sid);
+  spawnSession(params, saved, peer, lang, ws);
+});
+
+/// 開一個新的終端機。saved＝服務重啟前留下的（用同一個 id 重開並接回對話）；
+/// ws＝要接上的連線，null＝不接（手錶經 HTTP 要求接回時），直接進入「斷線保留」狀態
+function spawnSession(params, saved, peer, lang, ws) {
   const cwd = saved ? resolveCwd('', saved.cwd) : params.get('chat') === '1' ? chatDir() : resolveCwd(params.get('project'), params.get('cwd'));
   // tool＝要自動啟動的工具（claude／codex／gemini／opencode；shell 或不認得＝只開 shell）。
   // 舊版前端只帶 autostart=1，視為 claude。
@@ -1457,6 +1554,9 @@ wss.on('connection', (ws, req, params) => {
     lastActive: Date.now(),
     detachedAt: null,
     ws: null,
+    cols: 80,
+    rows: 30,
+    screen: null,
     chunks: [],
     // 重啟後接回的：位置從一個比以前都大的數字開始。否則別的裝置帶著重啟前的位置回來，
     // 會被當成「已經有前面的內容」而漏掉一段
@@ -1498,8 +1598,10 @@ wss.on('connection', (ws, req, params) => {
     }
   });
 
-  attach(s, ws, NaN, false);
-});
+  if (ws) attach(s, ws, NaN, false);
+  else keepDetached(s);
+  return s;
+}
 
 // ---------- 啟動 ----------
 // 額外的監聽位址：共用同一個 express app 與 WebSocket 處理
@@ -1508,6 +1610,53 @@ for (const h of HOSTS.slice(1)) {
   extra.on('upgrade', (req, socket, head) => server.emit('upgrade', req, socket, head));
   extra.listen(PORT, h, () => console.log(`  另外監聽：http://${h}:${PORT}`));
 }
+
+// ---------- .env 熱重載 ----------
+// 存檔後自動套用；開著的終端機不受影響。有些設定牽涉網路埠或已經在跑的終端機，仍要重啟才生效。
+const RESTART_KEYS = new Set([
+  'DEVILSHELL_HOST', 'DEVILSHELL_PORT', 'DEVILSHELL_SHELL', 'DEVILSHELL_CMD', 'DEVILSHELL_ARGS',
+  'DEVILSHELL_SESSIONS_FILE', 'DEVILSHELL_DEVICES_FILE', 'DEVILSHELL_SESSION_BUFFER',
+  'DEVILSHELL_APNS_KEY_FILE', 'DEVILSHELL_APNS_KEY_ID', 'DEVILSHELL_APNS_TEAM_ID', 'DEVILSHELL_APNS_TOPIC',
+  'DEVILSHELL_APNS_HOST', 'DEVILSHELL_PUSH_RELAY',
+]);
+function reloadEnv() {
+  const parsed = readEnvFile();
+  if (!parsed) return; // 檔案不見或讀不到（編輯器存檔中）：維持現狀
+  const changed = [];
+  for (const [k, v] of Object.entries(parsed)) {
+    if (k in process.env && !envOwned.has(k)) continue; // 外部帶進來的變數優先
+    if (process.env[k] !== v) changed.push(k);
+    process.env[k] = v;
+    envOwned.add(k);
+  }
+  for (const k of [...envOwned]) {
+    if (k in parsed) continue;
+    delete process.env[k];
+    envOwned.delete(k);
+    changed.push(k);
+  }
+  if (!changed.length) return;
+
+  DEFAULT_CWD = process.env.DEVILSHELL_CWD || os.homedir();
+  applyProjectConfig();
+  applyToolCmds();
+  detectTools();
+  CHAT_DIR = process.env.DEVILSHELL_CHAT_DIR || path.join(os.homedir(), 'DevilShell', 'Chat');
+  MAX_UPLOAD = parseInt(process.env.DEVILSHELL_MAX_UPLOAD || String(200 * 1024 * 1024), 10);
+  SESSION_TTL_MIN = Math.max(0, parseFloat(process.env.DEVILSHELL_SESSION_TTL_MIN || '180') || 0);
+  // 拿掉 token 時沿用目前的，不要換成隨機的（App 會全部連不上）
+  if (process.env.DEVILSHELL_TOKEN) TOKEN = process.env.DEVILSHELL_TOKEN;
+
+  const now = new Date().toISOString();
+  const later = changed.filter((k) => RESTART_KEYS.has(k));
+  const applied = changed.filter((k) => !RESTART_KEYS.has(k));
+  if (applied.length) console.log(`[${now}] [.env] 已套用：${applied.join(', ')}`);
+  if (later.length) console.log(`[${now}] [.env] 要重啟服務才會生效：${later.join(', ')}`);
+}
+// 用輪詢：編輯器常用「寫新檔再改名」的方式存檔，fs.watch 會跟丟；各平台行為也一致
+fs.watchFile(ENV_FILE, { interval: 2000 }, (cur, prev) => {
+  if (cur.mtimeMs !== prev.mtimeMs || cur.size !== prev.size) reloadEnv();
+});
 
 server.listen(PORT, HOST, () => {
   const tsHint = HOST === '0.0.0.0' ? '（可用你的 Tailscale IP / MagicDNS 名稱存取）' : '';
