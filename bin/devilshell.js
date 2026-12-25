@@ -55,7 +55,7 @@ function help() {
 
   devilshell setup            第一次設定（--lan＝同一個區域網路都能連、--port 埠號）
   devilshell start            在背景執行，登入後自動啟動
-  devilshell pair             顯示手機配對用的 QR code
+  devilshell pair [--relay]   顯示手機配對用的 QR code（--relay：經中繼）
   devilshell status           看目前狀態
   devilshell stop | restart   停止、重新啟動
   devilshell logs             看最近的紀錄
@@ -68,7 +68,7 @@ function help() {
 
   devilshell setup            First-time setup (--lan: allow your local network, --port N)
   devilshell start            Run in the background and start at login
-  devilshell pair             Show the QR code for pairing your phone
+  devilshell pair [--relay]   Show the QR code for pairing your phone (--relay: through the relay)
   devilshell status           Show the current status
   devilshell stop | restart   Stop or restart
   devilshell logs             Show recent log lines
@@ -94,7 +94,8 @@ function readEnv(file = ENV_FILE) {
 // local：沒有 ~/.devilshell/.env 時，改看程式資料夾的 .env（直接執行 server.js 的安裝方式）。
 // 只給不會改動服務的指令用（pair、claude、codex），start／stop 這些不看。
 function config({ local = false } = {}) {
-  const env = readEnv() || (local && !process.env.DEVILSHELL_HOME ? readEnv(path.join(ROOT, '.env')) : null);
+  const own = readEnv();
+  const env = own || (local && !process.env.DEVILSHELL_HOME ? readEnv(path.join(ROOT, '.env')) : null);
   if (!env || !env.DEVILSHELL_TOKEN) fail(t('還沒設定。請先執行：devilshell setup', 'Not set up yet. Run: devilshell setup'));
   const hosts = (env.DEVILSHELL_HOST || '127.0.0.1').split(',').map((x) => x.trim()).filter(Boolean);
   const any = hosts.includes('0.0.0.0');
@@ -103,6 +104,7 @@ function config({ local = false } = {}) {
     port: parseInt(env.DEVILSHELL_PORT || '3000', 10),
     token: env.DEVILSHELL_TOKEN,
     local: any || hosts.includes('127.0.0.1') ? '127.0.0.1' : hosts[0],
+    dir: own ? HOME : ROOT,   // 伺服器放 relay.json 等資料的地方（跟 server.js 的判斷一致）
   };
 }
 
@@ -393,13 +395,28 @@ async function status() {
 async function pair() {
   const c = config({ local: true });
   const host = phoneHost(c);
-  if (!host) fail(t('目前只有這台電腦連得到，沒辦法和手機配對。請先安裝 Tailscale，再執行 devilshell setup --force。', 'Only this computer can connect, so a phone cannot be paired. Install Tailscale, then run devilshell setup --force.'));
+  const relay = (c.env.DEVILSHELL_RELAY || '').trim();
+  const useRelay = relay && (flag('--relay') || !host);
+  if (!host && !relay) fail(t('目前只有這台電腦連得到，沒辦法和手機配對。請先安裝 Tailscale，再執行 devilshell setup --force；不能裝 Tailscale 的話，可以設定中繼（DEVILSHELL_RELAY）。', 'Only this computer can connect, so a phone cannot be paired. Install Tailscale, then run devilshell setup --force. If you cannot install Tailscale, set up a relay (DEVILSHELL_RELAY).'));
   const running = await info(c);
   warnExposure(c, running);
   if (!running) say(t('⚠️ 伺服器沒有在執行，請先執行 devilshell start\n', '⚠️ The server is not running. Run devilshell start first.\n'));
-  const url = `http://${host}:${c.port}/?token=${c.token}`;
+  let url;
+  if (useRelay) {
+    const identity = require('../tunnel/identity');
+    const file = c.env.DEVILSHELL_RELAY_FILE || path.join(c.dir, 'relay.json');
+    const id = identity.loadOrCreate(file);
+    url = identity.pairUrl({ relay, id: id.id, fingerprint: id.fingerprint, token: c.token, name: os.hostname() });
+    if (running && running.relay && running.relay.state !== 'connected') {
+      say(t(`⚠️ 伺服器目前還沒連上中繼（${running.relay.state}），配對後可能要等一下才連得到\n`, `⚠️ The server is not connected to the relay yet (${running.relay.state}). The phone may need to wait after pairing.\n`));
+    }
+  } else {
+    url = `http://${host}:${c.port}/?token=${c.token}`;
+  }
   require('qrcode-terminal').generate(url, { small: true });
   say(t(`\n或在 App 按「新增伺服器」，貼上這個網址：\n  ${url}\n\n⚠️ 這個網址等於密碼，不要給別人看。`, `\nOr choose “Add Server” in the app and paste this URL:\n  ${url}\n\n⚠️ This URL works like a password. Keep it private.`));
+  if (useRelay) say(t('（經中繼連線：內容用這台電腦自己的憑證加密，中繼看不到）', '(Through the relay: traffic is encrypted with this computer\'s own certificate; the relay cannot read it.)'));
+  else if (relay) say(t('要經中繼連線的話：devilshell pair --relay', 'To connect through the relay: devilshell pair --relay'));
 }
 
 function hooks(args) {

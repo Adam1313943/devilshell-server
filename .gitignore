@@ -4,6 +4,7 @@ projects.json
 devices.json
 sessions.json
 sessions.json.tmp
+relay.json
 *.log
 .DS_Store
 installer/cache/

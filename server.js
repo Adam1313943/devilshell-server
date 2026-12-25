@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('http');
+const tls = require('tls');
 const path = require('path');
 const util = require('util');
 const crypto = require('crypto');
@@ -414,6 +415,7 @@ app.get('/api/info', (req, res) => {
     maxUploadBytes: MAX_UPLOAD,
     chat: true,
     publicAccess: exposure.level === 'public' || publicSeen,
+    relay: relayAgent ? { state: relayAgent.status.state } : null,
     push: { configured: push.configured, error: push.configErrorText(langOf(req)), devices: push.deviceCount },
   });
 });
@@ -1603,6 +1605,55 @@ function spawnSession(params, saved, peer, lang, ws) {
   return s;
 }
 
+// ---------- 中繼（見 tunnel/、docs/relay-design.md）----------
+// 設了 DEVILSHELL_RELAY（例 wss://relay.momosoft.one）就主動連到中繼，讓沒有 Tailscale、
+// 只能走 proxy 的環境（例如 ChatGPT dots 的 VM）也能被 App 連到。
+// 經中繼來的連線先用這台 Server 自己的憑證解開內層 TLS，再交給原本的 HTTP／WebSocket 處理。
+const RELAY_FILE = process.env.DEVILSHELL_RELAY_FILE ||
+  path.join(process.env.DEVILSHELL_HOME || __dirname, 'relay.json');
+let relayAgent = null;
+let relayIdentity = null;
+function startRelay() {
+  const url = (process.env.DEVILSHELL_RELAY || '').trim();
+  if (relayAgent && relayAgent.url === url.replace(/\/+$/, '')) return;
+  stopRelay();
+  if (!url) return;
+  if (!/^wss?:\/\//.test(url)) {
+    console.log(`[中繼] DEVILSHELL_RELAY 要是 wss:// 開頭的網址：${url}`);
+    return;
+  }
+  const { RelayAgent } = require('./tunnel/agent');
+  const identity = require('./tunnel/identity');
+  try {
+    relayIdentity = identity.loadOrCreate(RELAY_FILE);
+  } catch (e) {
+    console.log(`[中繼] ${e.message}`);
+    return;
+  }
+  const secureContext = tls.createSecureContext({ key: relayIdentity.key, cert: relayIdentity.cert, minVersion: 'TLSv1.2' });
+  relayAgent = new RelayAgent({
+    url,
+    id: relayIdentity.id,
+    secret: relayIdentity.secret,
+    log: (m) => console.log(`[${new Date().toISOString()}] ${m}`),
+    onStream: (stream, meta) => {
+      const sock = new tls.TLSSocket(stream, { isServer: true, secureContext, ALPNProtocols: ['http/1.1'] });
+      // 日誌與 session 的「從哪裡連進來」顯示經中繼與 App 的來源 IP
+      Object.defineProperty(sock, 'remoteAddress', { value: `relay:${(meta && meta.ip) || '?'}`, configurable: true });
+      sock.on('error', () => sock.destroy()); // 握手失敗（App 指紋不符、掃描）不用吵
+      server.emit('connection', sock);
+    },
+  });
+  relayAgent.start();
+  console.log(`[中繼] 啟用：${url}（ID ${relayIdentity.id.slice(0, 6)}…，用 devilshell pair 顯示配對碼）`);
+}
+function stopRelay() {
+  if (!relayAgent) return;
+  relayAgent.stop();
+  relayAgent = null;
+  console.log('[中繼] 已停用');
+}
+
 // ---------- 啟動 ----------
 // 額外的監聽位址：共用同一個 express app 與 WebSocket 處理
 for (const h of HOSTS.slice(1)) {
@@ -1646,6 +1697,7 @@ function reloadEnv() {
   SESSION_TTL_MIN = Math.max(0, parseFloat(process.env.DEVILSHELL_SESSION_TTL_MIN || '180') || 0);
   // 拿掉 token 時沿用目前的，不要換成隨機的（App 會全部連不上）
   if (process.env.DEVILSHELL_TOKEN) TOKEN = process.env.DEVILSHELL_TOKEN;
+  if (changed.includes('DEVILSHELL_RELAY')) startRelay();
 
   const now = new Date().toISOString();
   const later = changed.filter((k) => RESTART_KEYS.has(k));
@@ -1674,4 +1726,5 @@ server.listen(PORT, HOST, () => {
   console.log(`    http://<你的-tailscale-ip>:${PORT}/?token=${process.env.DEVILSHELL_HIDE_TOKEN ? '***' : TOKEN}`);
   console.log('==================================================');
   warnExposure();
+  startRelay();
 });

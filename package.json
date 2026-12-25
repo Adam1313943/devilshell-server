@@ -40,6 +40,11 @@
     "scripts/claude-hook.js",
     "scripts/install-hooks.js",
     "scripts/fix-pty-perms.js",
+    "tunnel/protocol.js",
+    "tunnel/identity.js",
+    "tunnel/proxy.js",
+    "tunnel/agent.js",
+    "tunnel/client.js",
     "projects.example.json"
   ],
   "license": "SEE LICENSE IN LICENSE"
